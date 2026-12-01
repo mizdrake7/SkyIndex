@@ -1,0 +1,3 @@
+-keep,allowoptimization class com.skyindex.weather.MainActivity { public <init>(); }
+-keep,allowoptimization class com.skyindex.weather.WeatherPageActivity { public <init>(); }
+-keepattributes SourceFile,LineNumberTable
