@@ -141,6 +141,7 @@ public final class WeatherRepository {
 
         long now = System.currentTimeMillis();
         savePlace(loc);
+        rememberPlace(loc);
         prefs.edit()
                 .putString(KEY_WEATHER_JSON, weatherRaw)
                 .putString(KEY_AQI_JSON, aqiRaw != null ? aqiRaw : "")
@@ -375,5 +376,68 @@ public final class WeatherRepository {
             }
         }
         return sb.toString();
+    }
+
+    public List<PlaceLocation> getRecentPlaces() {
+        List<PlaceLocation> list = new ArrayList<>();
+        String raw = prefs.getString("recent_places_json", "[]");
+        try {
+            JSONArray arr = new JSONArray(raw);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                list.add(new PlaceLocation(
+                        o.optString("name", "Pinned location"),
+                        o.optString("sub", ""),
+                        o.optDouble("lat", 0.0),
+                        o.optDouble("lon", 0.0),
+                        o.optBoolean("cur", false)
+                ));
+            }
+        } catch (Exception ignored) {
+        }
+        return list;
+    }
+
+    public void rememberPlace(PlaceLocation loc) {
+        if (loc == null) return;
+        List<PlaceLocation> existing = getRecentPlaces();
+        List<PlaceLocation> updated = new ArrayList<>();
+        updated.add(loc);
+        for (PlaceLocation p : existing) {
+            boolean same = Math.abs(p.latitude - loc.latitude) < 0.01 && Math.abs(p.longitude - loc.longitude) < 0.01;
+            if (!same && updated.size() < 6) {
+                updated.add(p);
+            }
+        }
+        saveRecentPlacesList(updated);
+    }
+
+    public void removeRecentPlace(PlaceLocation loc) {
+        if (loc == null) return;
+        List<PlaceLocation> existing = getRecentPlaces();
+        List<PlaceLocation> updated = new ArrayList<>();
+        for (PlaceLocation p : existing) {
+            boolean same = Math.abs(p.latitude - loc.latitude) < 0.01 && Math.abs(p.longitude - loc.longitude) < 0.01;
+            if (!same) updated.add(p);
+        }
+        saveRecentPlacesList(updated);
+    }
+
+    private void saveRecentPlacesList(List<PlaceLocation> list) {
+        try {
+            JSONArray arr = new JSONArray();
+            for (PlaceLocation p : list) {
+                JSONObject o = new JSONObject();
+                o.put("name", p.name);
+                o.put("sub", p.subtitle);
+                o.put("lat", p.latitude);
+                o.put("lon", p.longitude);
+                o.put("cur", p.isCurrentLocation);
+                arr.put(o);
+            }
+            prefs.edit().putString("recent_places_json", arr.toString()).apply();
+        } catch (Exception ignored) {
+        }
     }
 }

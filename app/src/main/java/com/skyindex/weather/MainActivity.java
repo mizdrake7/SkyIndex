@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.location.Location;
@@ -21,7 +22,6 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.WindowInsets;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -40,9 +40,14 @@ import com.skyindex.weather.model.WeatherModels.HourlyPoint;
 import com.skyindex.weather.model.WeatherModels.PlaceLocation;
 import com.skyindex.weather.model.WeatherModels.WeatherBundle;
 import com.skyindex.weather.model.WeatherModels.WeatherScene;
+import com.skyindex.weather.ui.AnimatedWeatherEmblemView;
 import com.skyindex.weather.ui.AnimatedWeatherHeroView;
+import com.skyindex.weather.ui.LevelBarView;
+import com.skyindex.weather.ui.MonetTheme;
+import com.skyindex.weather.ui.SunArcView;
 import com.skyindex.weather.ui.TempRangeBarView;
 import com.skyindex.weather.ui.WeatherIconView;
+import com.skyindex.weather.ui.WindCompassView;
 
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -67,7 +72,9 @@ public class MainActivity extends Activity {
     private ExecutorService executor;
     private Handler mainHandler;
     private WeatherRepository repository;
+    private MonetTheme theme;
 
+    private LinearLayout outerLayout;
     private ScrollView scrollView;
     private LinearLayout rootContent;
     private TextView statusBanner;
@@ -76,10 +83,12 @@ public class MainActivity extends Activity {
     private Button refreshButton;
 
     private AnimatedWeatherHeroView heroAnimView;
+    private AnimatedWeatherEmblemView heroEmblemView;
     private WeatherBundle currentBundle;
     private PlaceLocation activePlace;
     private boolean useFahrenheit = false;
-    private int previewSceneIndex = -1; // -1 = live weather scene
+    private int previewSceneIndex = -1;
+    private int expandedForecastDay = -1;
 
     private CancellationSignal locationCancelSignal;
     private LocationListener legacyLocationListener;
@@ -91,11 +100,11 @@ public class MainActivity extends Activity {
         executor = Executors.newSingleThreadExecutor();
         mainHandler = new Handler(Looper.getMainLooper());
         repository = new WeatherRepository(this);
+        theme = MonetTheme.resolve(this);
         useFahrenheit = repository.isUseFahrenheit();
 
         buildShellUi();
 
-        // Load cached weather immediately for instant startup
         WeatherBundle cached = repository.loadCachedWeather();
         if (cached != null) {
             currentBundle = cached;
@@ -115,65 +124,71 @@ public class MainActivity extends Activity {
     }
 
     @Override
-    protected void onResume() {
-        super.onResume();
-        if (heroAnimView != null) {
-            heroAnimView.resumeAnimation();
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        theme = MonetTheme.resolve(this);
+        if (outerLayout != null) {
+            outerLayout.setBackgroundColor(theme.windowBg);
+        }
+        if (currentBundle != null) {
+            renderWeather(currentBundle);
         }
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        theme = MonetTheme.resolve(this);
+        if (heroAnimView != null) heroAnimView.resumeAnimation();
+        if (heroEmblemView != null) heroEmblemView.resumeAnimation();
+    }
+
+    @Override
     protected void onPause() {
-        if (heroAnimView != null) {
-            heroAnimView.pauseAnimation();
-        }
+        if (heroAnimView != null) heroAnimView.pauseAnimation();
+        if (heroEmblemView != null) heroEmblemView.pauseAnimation();
         super.onPause();
     }
 
     @Override
     protected void onDestroy() {
         cancelPendingLocation();
-        if (heroAnimView != null) {
-            heroAnimView.pauseAnimation();
-        }
-        if (executor != null) {
-            executor.shutdownNow();
-        }
+        if (heroAnimView != null) heroAnimView.pauseAnimation();
+        if (heroEmblemView != null) heroEmblemView.pauseAnimation();
+        if (executor != null) executor.shutdownNow();
         super.onDestroy();
     }
 
     private void buildShellUi() {
-        LinearLayout outer = new LinearLayout(this);
-        outer.setOrientation(LinearLayout.VERTICAL);
-        outer.setBackgroundColor(0xFF0A101B);
+        outerLayout = new LinearLayout(this);
+        outerLayout.setOrientation(LinearLayout.VERTICAL);
+        outerLayout.setBackgroundColor(theme.windowBg);
 
-        // Edge-to-edge safe insets for Android 15 (API 35) and gesture nav
-        outer.setOnApplyWindowInsetsListener((v, insets) -> {
+        outerLayout.setOnApplyWindowInsetsListener((v, insets) -> {
             int top = insets.getSystemWindowInsetTop();
             int bottom = insets.getSystemWindowInsetBottom();
             v.setPadding(0, top, 0, bottom);
             return insets;
         });
 
-        // Top toolbar
         LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         topBar.setPadding(dp(16), dp(10), dp(16), dp(8));
 
-        placeButton = makePillButton("Choose a place", 0x22FFFFFF);
+        placeButton = makePillButton("Choose a place", theme.pillBg);
         placeButton.setOnClickListener(v -> showPlaceDialog());
         LinearLayout.LayoutParams placeLp = new LinearLayout.LayoutParams(0, dp(40), 1f);
         placeLp.setMarginEnd(dp(8));
         topBar.addView(placeButton, placeLp);
 
-        unitButton = makePillButton(useFahrenheit ? "°F" : "°C", 0x22FFFFFF);
+        unitButton = makePillButton(useFahrenheit ? "°F" : "°C", theme.pillBg);
         unitButton.setOnClickListener(v -> toggleUnits());
         LinearLayout.LayoutParams unitLp = new LinearLayout.LayoutParams(dp(48), dp(40));
         unitLp.setMarginEnd(dp(8));
         topBar.addView(unitButton, unitLp);
 
-        refreshButton = makePillButton("Refresh", 0xFF1A5E4D);
+        refreshButton = makePillButton("Refresh", theme.accentBg);
         refreshButton.setContentDescription("Refresh weather");
         refreshButton.setOnClickListener(v -> {
             previewSceneIndex = -1;
@@ -185,16 +200,15 @@ public class MainActivity extends Activity {
         });
         topBar.addView(refreshButton, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)));
 
-        outer.addView(topBar, new LinearLayout.LayoutParams(
+        outerLayout.addView(topBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Status banner (loading / offline / preview)
         statusBanner = new TextView(this);
-        statusBanner.setTextColor(0xFFB7C9DC);
+        statusBanner.setTextColor(theme.accentText);
         statusBanner.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         statusBanner.setPadding(dp(18), dp(2), dp(18), dp(6));
         statusBanner.setVisibility(View.GONE);
-        outer.addView(statusBanner, new LinearLayout.LayoutParams(
+        outerLayout.addView(statusBanner, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         scrollView = new ScrollView(this);
@@ -207,10 +221,10 @@ public class MainActivity extends Activity {
         scrollView.addView(rootContent, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        outer.addView(scrollView, new LinearLayout.LayoutParams(
+        outerLayout.addView(scrollView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        setContentView(outer);
+        setContentView(outerLayout);
     }
 
     private void toggleUnits() {
@@ -233,24 +247,24 @@ public class MainActivity extends Activity {
 
     private void renderEmptyWelcome() {
         rootContent.removeAllViews();
-        LinearLayout card = makeCard(0xFF131C2B);
-        TextView title = makeText("Sky Index", 24, 0xFFFFFFFF, true);
+        LinearLayout card = makeCard(theme.cardBg);
+        TextView title = makeText("Sky Index", 24, theme.textPrimary, true);
         TextView body = makeText(
                 "Find weather for your current location, a town, a village or a neighborhood.",
-                14.5f, 0xFFB8C7D9, false
+                14.5f, theme.textSecondary, false
         );
         body.setPadding(0, dp(8), 0, dp(16));
 
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
 
-        Button locBtn = makePillButton("Use my location", 0xFF1A5E4D);
+        Button locBtn = makePillButton("Use my location", theme.accentBg);
         locBtn.setOnClickListener(v -> requestLocationOrPrompt());
         LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, dp(42), 1f);
         lp1.setMarginEnd(dp(8));
         actions.addView(locBtn, lp1);
 
-        Button searchBtn = makePillButton("Search for a place", 0x26FFFFFF);
+        Button searchBtn = makePillButton("Search for a place", theme.pillBg);
         searchBtn.setOnClickListener(v -> showPlaceDialog());
         actions.addView(searchBtn, new LinearLayout.LayoutParams(0, dp(42), 1f));
 
@@ -261,23 +275,68 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * Renders the complete weather screen in the requested priority order:
-     *   1. Animated Top Hero Card (current weather + live animation)
-     *   2. Weather Details (TOP — right below hero card!)
-     *   3. Air Quality (US AQI, PM2.5, PM10)
-     *   4. Next 24 Hours
-     *   5. 7-Day Forecast (BELOW!)
+     * Layout Order:
+     *  0. Saved Places Quick-Switcher Chips (if >1 saved)
+     *  1. Animated Top Hero Card (with live animated weather emblem + scene badge)
+     *  2. Smart Weather Insight Pill (One UI / OxygenOS style)
+     *  3. Weather Details ON TOP (Humidity, Wind Compass, UV Gauge, Visibility, Pressure, Cloud, Rain, Sun Arc)
+     *  4. Air Quality Card (US AQI spectrum bar + PM2.5 / PM10)
+     *  5. Next 24 Hours Horizontal Strip
+     *  6. 7-Day Forecast BELOW (tap any day to expand full details)
      */
     private void renderWeather(WeatherBundle bundle) {
         if (bundle == null || bundle.location == null) return;
-        if (heroAnimView != null) {
-            heroAnimView.pauseAnimation();
-        }
+        if (heroAnimView != null) heroAnimView.pauseAnimation();
+        if (heroEmblemView != null) heroEmblemView.pauseAnimation();
         rootContent.removeAllViews();
 
         CurrentWeather cw = bundle.current;
         AirQuality aq = bundle.airQuality;
         placeButton.setText(bundle.location.name);
+
+        // 0. Saved places quick switcher
+        List<PlaceLocation> recents = repository.getRecentPlaces();
+        if (recents.size() > 1) {
+            HorizontalScrollView chipsScroll = new HorizontalScrollView(this);
+            chipsScroll.setHorizontalScrollBarEnabled(false);
+            LinearLayout chipsRow = new LinearLayout(this);
+            chipsRow.setOrientation(LinearLayout.HORIZONTAL);
+            for (int i = 0; i < recents.size(); i++) {
+                PlaceLocation p = recents.get(i);
+                boolean selected = Math.abs(p.latitude - bundle.location.latitude) < 0.01
+                        && Math.abs(p.longitude - bundle.location.longitude) < 0.01;
+                TextView chip = makeChip(
+                        p.name,
+                        selected ? theme.accentBg : theme.cardBg,
+                        selected ? 0xFFFFFFFF : theme.textSecondary
+                );
+                chip.setPadding(dp(12), dp(6), dp(12), dp(6));
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (i < recents.size() - 1) clp.setMarginEnd(dp(8));
+                chip.setOnClickListener(v -> {
+                    if (!selected) {
+                        previewSceneIndex = -1;
+                        expandedForecastDay = -1;
+                        fetchWeatherAsync(p, false);
+                    }
+                });
+                chip.setOnLongClickListener(v -> {
+                    if (!selected) {
+                        repository.removeRecentPlace(p);
+                        renderWeather(bundle);
+                        Toast.makeText(this, "Removed " + p.name, Toast.LENGTH_SHORT).show();
+                    }
+                    return true;
+                });
+                chipsRow.addView(chip, clp);
+            }
+            chipsScroll.addView(chipsRow);
+            LinearLayout.LayoutParams csLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            csLp.bottomMargin = dp(10);
+            rootContent.addView(chipsScroll, csLp);
+        }
 
         WeatherScene liveScene = WeatherScene.resolve(
                 cw.weatherCode, cw.isDay, cw.temperatureC, cw.apparentTempC,
@@ -292,7 +351,7 @@ public class MainActivity extends Activity {
         FrameLayout heroFrame = new FrameLayout(this);
         LinearLayout.LayoutParams heroLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        heroLp.bottomMargin = dp(14);
+        heroLp.bottomMargin = dp(12);
         heroFrame.setLayoutParams(heroLp);
 
         heroAnimView = new AnimatedWeatherHeroView(this);
@@ -303,9 +362,8 @@ public class MainActivity extends Activity {
 
         LinearLayout heroOverlay = new LinearLayout(this);
         heroOverlay.setOrientation(LinearLayout.VERTICAL);
-        heroOverlay.setPadding(dp(20), dp(20), dp(20), dp(20));
+        heroOverlay.setPadding(dp(20), dp(18), dp(20), dp(18));
 
-        // Top row inside hero: Location subtitle + Scene badge (tap badge to cycle animation previews!)
         LinearLayout heroTopRow = new LinearLayout(this);
         heroTopRow.setOrientation(LinearLayout.HORIZONTAL);
         heroTopRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -319,7 +377,7 @@ public class MainActivity extends Activity {
         heroTopRow.addView(locSubTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         String badgeText = (previewSceneIndex >= 0 ? "Preview: " : "") + activeScene.displayLabel;
-        TextView sceneBadge = makeChip(badgeText, 0x44000000, 0xFFFFFFFF);
+        TextView sceneBadge = makeChip(badgeText, 0x48000000, 0xFFFFFFFF);
         sceneBadge.setOnClickListener(v -> {
             previewSceneIndex = (previewSceneIndex + 1) % (PREVIEW_SCENES.length + 1);
             if (previewSceneIndex == PREVIEW_SCENES.length) previewSceneIndex = -1;
@@ -332,13 +390,21 @@ public class MainActivity extends Activity {
         heroTopRow.addView(sceneBadge);
         heroOverlay.addView(heroTopRow);
 
-        // Giant temperature
-        TextView tempTv = makeText(formatTemp(cw.temperatureC), 64f, 0xFFFFFFFF, true);
-        tempTv.setPadding(0, dp(8), 0, dp(2));
-        tempTv.setShadowLayer(8f, 0f, 2f, 0x55000000);
-        heroOverlay.addView(tempTv);
+        // Temperature + Animated Weather Emblem side-by-side
+        LinearLayout tempRow = new LinearLayout(this);
+        tempRow.setOrientation(LinearLayout.HORIZONTAL);
+        tempRow.setGravity(Gravity.CENTER_VERTICAL);
+        tempRow.setPadding(0, dp(6), 0, dp(2));
 
-        // Condition label
+        TextView tempTv = makeText(formatTemp(cw.temperatureC), 62f, 0xFFFFFFFF, true);
+        tempTv.setShadowLayer(8f, 0f, 2f, 0x55000000);
+        tempRow.addView(tempTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        heroEmblemView = new AnimatedWeatherEmblemView(this);
+        heroEmblemView.setScene(activeScene, cw.isDay);
+        tempRow.addView(heroEmblemView, new LinearLayout.LayoutParams(dp(64), dp(64)));
+        heroOverlay.addView(tempRow);
+
         String condLabel = WeatherModels.weatherCodeLabel(cw.weatherCode);
         if (liveScene == WeatherScene.HEAT_WAVE) {
             condLabel += " · Heat wave";
@@ -349,27 +415,35 @@ public class MainActivity extends Activity {
         condTv.setShadowLayer(4f, 0f, 1f, 0x44000000);
         heroOverlay.addView(condTv);
 
-        // Feels like + High / Low
         String metaLine = "Feels like " + formatTemp(cw.apparentTempC)
                 + "   H " + formatTemp(cw.todayMaxC)
                 + "   L " + formatTemp(cw.todayMinC);
         TextView metaTv = makeText(metaLine, 14f, 0xF0EAF2FA, false);
-        metaTv.setPadding(0, dp(6), 0, dp(10));
+        metaTv.setPadding(0, dp(6), 0, dp(8));
         heroOverlay.addView(metaTv);
 
-        // Updated timestamp line
-        String timeStr = formatUpdatedLabel(bundle);
-        TextView timeTv = makeText(timeStr, 12f, 0xCCE2ECF7, false);
+        TextView timeTv = makeText(formatUpdatedLabel(bundle), 12f, 0xCCE2ECF7, false);
         heroOverlay.addView(timeTv);
 
         heroFrame.addView(heroOverlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         rootContent.addView(heroFrame);
         heroAnimView.resumeAnimation();
+        heroEmblemView.resumeAnimation();
 
-        // 2. WEATHER DETAILS ON TOP (Current Date Data First!)
+        // 2. SMART WEATHER INSIGHT BAR
+        String insight = WeatherModels.buildSmartInsight(bundle, useFahrenheit);
+        if (!TextUtils.isEmpty(insight)) {
+            LinearLayout insightCard = makeCard(theme.insightBg);
+            insightCard.setPadding(dp(14), dp(11), dp(14), dp(11));
+            TextView insightTv = makeText(insight, 13f, theme.accentText, true);
+            insightCard.addView(insightTv);
+            rootContent.addView(insightCard);
+        }
+
+        // 3. WEATHER DETAILS ON TOP (Current Date Data First!)
         addSectionHeader("Weather details");
-        LinearLayout detailsCard = makeCard(0xFF131C2B);
+        LinearLayout detailsCard = makeCard(theme.cardBg);
 
         String windVal = Double.isNaN(cw.windSpeedKmh)
                 ? "—"
@@ -386,45 +460,99 @@ public class MainActivity extends Activity {
         String pressVal = Double.isNaN(cw.surfacePressureHpa) ? "—" : String.format(Locale.US, "%.0f hPa", cw.surfacePressureHpa);
         String cloudVal = cw.cloudCoverPercent >= 0 ? cw.cloudCoverPercent + "%" : "—";
         String rainVal = Double.isNaN(cw.precipitationMm) ? "—" : String.format(Locale.US, "%.1f mm", cw.precipitationMm);
-        String sunVal = formatClock(cw.sunriseIso) + " / " + formatClock(cw.sunsetIso);
 
-        addMetricRow(detailsCard, "Humidity", humVal, "Feels like " + formatTemp(cw.apparentTempC),
-                "Wind", windVal, windSub);
-        addMetricRow(detailsCard, "UV index", uvVal, uvSub,
-                "Visibility", visVal, liveScene == WeatherScene.HAZE ? "Hazy conditions" : "");
-        addMetricRow(detailsCard, "Surface pressure", pressVal, "",
-                "Cloud cover", cloudVal, "");
-        addMetricRow(detailsCard, "Rain now", rainVal, "",
-                "Sunrise / Sunset", sunVal, "");
+        // Row 1: Humidity + Wind (with Compass Dial)
+        LinearLayout row1 = new LinearLayout(this);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        row1.setPadding(0, dp(4), 0, dp(6));
+        row1.addView(makeMetricTile("Humidity", humVal, "Feels like " + formatTemp(cw.apparentTempC), null),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        row1.addView(makeSpacer(dp(10)));
+
+        LinearLayout windTile = makeMetricTile("Wind", windVal, windSub,
+                new WindCompassView(this, cw.windDirectionDeg));
+        row1.addView(windTile, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        detailsCard.addView(row1);
+
+        // Row 2: UV Index (with spectrum gauge) + Visibility
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        row2.setPadding(0, dp(4), 0, dp(6));
+        float uvFrac = Double.isNaN(cw.uvIndex) ? 0f : (float) Math.min(1.0, cw.uvIndex / 11.0);
+        LevelBarView uvBar = new LevelBarView(this, uvFrac, new int[]{0xFF34D399, 0xFFFACC15, 0xFFFB923C, 0xFFEF4444, 0xFFC084FC});
+        LinearLayout uvTile = makeMetricTile("UV index", uvVal, uvSub, null);
+        uvTile.addView(uvBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(14)));
+        row2.addView(uvTile, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        row2.addView(makeSpacer(dp(10)));
+        row2.addView(makeMetricTile("Visibility", visVal, liveScene == WeatherScene.HAZE ? "Hazy conditions" : "", null),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        detailsCard.addView(row2);
+
+        // Row 3: Pressure + Cloud Cover
+        addMetricRow(detailsCard, "Surface pressure", pressVal, "", "Cloud cover", cloudVal, "");
+
+        // Row 4: Rain now + Daylight
+        String sunVal = formatClock(cw.sunriseIso) + " / " + formatClock(cw.sunsetIso);
+        addMetricRow(detailsCard, "Rain now", rainVal, "", "Sunrise / Sunset", sunVal, "");
+
+        // Daylight Sun Arc
+        float sunProgress = computeSunProgress(cw.localTimeIso, cw.sunriseIso, cw.sunsetIso);
+        if (sunProgress >= 0f) {
+            LinearLayout arcBox = new LinearLayout(this);
+            arcBox.setOrientation(LinearLayout.VERTICAL);
+            arcBox.setPadding(dp(12), dp(10), dp(12), dp(10));
+            arcBox.setBackground(makeRoundedBg(theme.tileBg, 16));
+            LinearLayout.LayoutParams abLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            abLp.topMargin = dp(6);
+            arcBox.addView(makeText("Daylight path", 12f, theme.textSecondary, false));
+            SunArcView sunArc = new SunArcView(this, sunProgress, cw.isDay);
+            arcBox.addView(sunArc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(64)));
+
+            LinearLayout sunLabels = new LinearLayout(this);
+            sunLabels.setOrientation(LinearLayout.HORIZONTAL);
+            TextView srTv = makeText("Sunrise " + formatClock(cw.sunriseIso), 11.5f, theme.textSecondary, false);
+            TextView ssTv = makeText("Sunset " + formatClock(cw.sunsetIso), 11.5f, theme.textSecondary, false);
+            ssTv.setGravity(Gravity.END);
+            sunLabels.addView(srTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            sunLabels.addView(ssTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            arcBox.addView(sunLabels);
+
+            detailsCard.addView(arcBox, abLp);
+        }
 
         rootContent.addView(detailsCard);
 
-        // 3. AIR QUALITY CARD (Part of Current Day Details)
+        // 4. AIR QUALITY CARD
         if (aq.hasData()) {
             addSectionHeader("Air quality");
-            LinearLayout aqCard = makeCard(0xFF131C2B);
-
-            LinearLayout aqTop = new LinearLayout(this);
-            aqTop.setOrientation(LinearLayout.HORIZONTAL);
-            aqTop.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout aqCard = makeCard(theme.cardBg);
 
             String aqiTitle = aq.usAqi >= 0
                     ? aq.usAqi + " US AQI  ·  " + WeatherModels.aqiCategory(aq.usAqi)
                     : "Air quality";
-            TextView aqMain = makeText(aqiTitle, 16f, WeatherModels.aqiColor(aq.usAqi), true);
-            aqTop.addView(aqMain);
-            aqCard.addView(aqTop);
+            aqCard.addView(makeText(aqiTitle, 16f, WeatherModels.aqiColor(aq.usAqi), true));
+
+            if (aq.usAqi >= 0) {
+                float aqiFrac = Math.min(1f, aq.usAqi / 300f);
+                LevelBarView aqiBar = new LevelBarView(this, aqiFrac, new int[]{
+                        0xFF34D399, 0xFFFBBF24, 0xFFFB923C, 0xFFF87171, 0xFFC084FC, 0xFFEF4444
+                });
+                LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(16));
+                barLp.topMargin = dp(8);
+                barLp.bottomMargin = dp(6);
+                aqCard.addView(aqiBar, barLp);
+            }
 
             String pmLine = "PM₂.₅ " + (Double.isNaN(aq.pm25) ? "—" : String.format(Locale.US, "%.1f µg/m³", aq.pm25))
                     + "   ·   PM₁₀ " + (Double.isNaN(aq.pm10) ? "—" : String.format(Locale.US, "%.1f µg/m³", aq.pm10));
-            TextView pmTv = makeText(pmLine, 13.5f, 0xFFB8C7D9, false);
-            pmTv.setPadding(0, dp(6), 0, 0);
+            TextView pmTv = makeText(pmLine, 13.5f, theme.textSecondary, false);
             aqCard.addView(pmTv);
-
             rootContent.addView(aqCard);
         }
 
-        // 4. NEXT 24 HOURS STRIP (Current Day Timeline)
+        // 5. NEXT 24 HOURS STRIP
         if (!bundle.hourly.isEmpty()) {
             addSectionHeader("Next 24 hours");
             HorizontalScrollView hsv = new HorizontalScrollView(this);
@@ -438,18 +566,18 @@ public class MainActivity extends Activity {
                 item.setOrientation(LinearLayout.VERTICAL);
                 item.setGravity(Gravity.CENTER_HORIZONTAL);
                 item.setPadding(dp(12), dp(12), dp(12), dp(12));
-                item.setBackground(makeRoundedBg(i == 0 ? 0xFF1D3552 : 0xFF131C2B, 18));
+                item.setBackground(makeRoundedBg(i == 0 ? theme.activeTileBg : theme.cardBg, 18));
 
                 LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(74), ViewGroup.LayoutParams.WRAP_CONTENT);
                 if (i < bundle.hourly.size() - 1) ilp.setMarginEnd(dp(8));
 
-                TextView hTime = makeText(i == 0 ? "Now" : formatClock(hp.timeIso), 12f, 0xFFB8C7D9, i == 0);
+                TextView hTime = makeText(i == 0 ? "Now" : formatClock(hp.timeIso), 12f, theme.textSecondary, i == 0);
                 WeatherIconView icon = new WeatherIconView(this, hp.weatherCode, hp.isDay);
                 LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(28), dp(28));
                 iconLp.topMargin = dp(6);
                 iconLp.bottomMargin = dp(6);
 
-                TextView hTemp = makeText(formatTemp(hp.temperatureC), 15f, 0xFFFFFFFF, true);
+                TextView hTemp = makeText(formatTemp(hp.temperatureC), 15f, theme.textPrimary, true);
                 String probTxt = hp.precipProb > 0 ? hp.precipProb + "%" : "";
                 TextView hProb = makeText(probTxt, 11f, 0xFF64B5F6, false);
                 hProb.setPadding(0, dp(3), 0, 0);
@@ -467,10 +595,10 @@ public class MainActivity extends Activity {
             rootContent.addView(hsv, hsvLp);
         }
 
-        // 5. 7-DAY FORECAST (BELOW Weather Details & Today's Data!)
+        // 6. 7-DAY FORECAST (BELOW!) — Tap any day to expand inline details
         if (!bundle.daily.isEmpty()) {
             addSectionHeader("7-day forecast");
-            LinearLayout forecastCard = makeCard(0xFF131C2B);
+            LinearLayout forecastCard = makeCard(theme.cardBg);
 
             double weekMin = Double.MAX_VALUE;
             double weekMax = -Double.MAX_VALUE;
@@ -481,14 +609,16 @@ public class MainActivity extends Activity {
             double span = Math.max(1.0, weekMax - weekMin);
 
             for (int i = 0; i < bundle.daily.size(); i++) {
+                final int dayIdx = i;
                 DailyForecast df = bundle.daily.get(i);
+
                 LinearLayout row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setPadding(0, dp(9), 0, dp(9));
+                row.setPadding(dp(4), dp(10), dp(4), dp(10));
 
-                TextView dayTv = makeText(i == 0 ? "Today" : formatDayName(df.dateIso), 14.5f, 0xFFFFFFFF, i == 0);
-                row.addView(dayTv, new LinearLayout.LayoutParams(dp(74), ViewGroup.LayoutParams.WRAP_CONTENT));
+                TextView dayTv = makeText(i == 0 ? "Today" : formatDayName(df.dateIso), 14.5f, theme.textPrimary, i == 0);
+                row.addView(dayTv, new LinearLayout.LayoutParams(dp(72), ViewGroup.LayoutParams.WRAP_CONTENT));
 
                 WeatherIconView icon = new WeatherIconView(this, df.weatherCode, true);
                 row.addView(icon, new LinearLayout.LayoutParams(dp(26), dp(26)));
@@ -498,9 +628,9 @@ public class MainActivity extends Activity {
                 probTv.setGravity(Gravity.CENTER);
                 row.addView(probTv, new LinearLayout.LayoutParams(dp(38), ViewGroup.LayoutParams.WRAP_CONTENT));
 
-                TextView minTv = makeText(formatTemp(df.minTempC), 14f, 0xFF9EB3C8, false);
+                TextView minTv = makeText(formatTemp(df.minTempC), 14f, theme.textSecondary, false);
                 minTv.setGravity(Gravity.END);
-                row.addView(minTv, new LinearLayout.LayoutParams(dp(42), ViewGroup.LayoutParams.WRAP_CONTENT));
+                row.addView(minTv, new LinearLayout.LayoutParams(dp(40), ViewGroup.LayoutParams.WRAP_CONTENT));
 
                 float sFrac = (float) ((df.minTempC - weekMin) / span);
                 float eFrac = (float) ((df.maxTempC - weekMin) / span);
@@ -510,19 +640,42 @@ public class MainActivity extends Activity {
                 barLp.setMarginEnd(dp(10));
                 row.addView(bar, barLp);
 
-                TextView maxTv = makeText(formatTemp(df.maxTempC), 14.5f, 0xFFFFFFFF, true);
+                TextView maxTv = makeText(formatTemp(df.maxTempC), 14.5f, theme.textPrimary, true);
                 maxTv.setGravity(Gravity.END);
-                row.addView(maxTv, new LinearLayout.LayoutParams(dp(42), ViewGroup.LayoutParams.WRAP_CONTENT));
+                row.addView(maxTv, new LinearLayout.LayoutParams(dp(40), ViewGroup.LayoutParams.WRAP_CONTENT));
 
+                row.setOnClickListener(v -> {
+                    expandedForecastDay = (expandedForecastDay == dayIdx) ? -1 : dayIdx;
+                    renderWeather(bundle);
+                });
                 forecastCard.addView(row);
+
+                if (expandedForecastDay == i) {
+                    LinearLayout detail = new LinearLayout(this);
+                    detail.setOrientation(LinearLayout.VERTICAL);
+                    detail.setPadding(dp(12), dp(8), dp(12), dp(10));
+                    detail.setBackground(makeRoundedBg(theme.tileBg, 14));
+                    String cond = WeatherModels.weatherCodeLabel(df.weatherCode);
+                    String rainStr = df.precipProbMax >= 0 ? " · Rain " + df.precipProbMax + "%" : "";
+                    String uvStr = !Double.isNaN(df.uvIndexMax) ? String.format(Locale.US, " · Max UV %.0f", df.uvIndexMax) : "";
+                    detail.addView(makeText(cond + rainStr + uvStr, 13f, theme.textPrimary, true));
+                    detail.addView(makeText(
+                            "Sunrise " + formatClock(df.sunriseIso) + "  ·  Sunset " + formatClock(df.sunsetIso),
+                            12f, theme.textSecondary, false
+                    ));
+                    LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    dlp.bottomMargin = dp(6);
+                    forecastCard.addView(detail, dlp);
+                }
             }
             rootContent.addView(forecastCard);
         }
 
-        // Attribution footer
         TextView footer = makeText(
-                "Weather by Open-Meteo · Air data from CAMS · Place data from GeoNames & OpenStreetMap",
-                11.5f, 0xFF6F8299, false
+                (theme.isMonetActive ? "Monet Dynamic Theme · " : "")
+                        + "Weather by Open-Meteo · Air data from CAMS · GeoNames & OpenStreetMap",
+                11.5f, theme.textSecondary, false
         );
         footer.setGravity(Gravity.CENTER);
         footer.setPadding(dp(8), dp(8), dp(8), dp(8));
@@ -536,31 +689,70 @@ public class MainActivity extends Activity {
     ) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(0, dp(6), 0, dp(6));
+        row.setPadding(0, dp(4), 0, dp(6));
 
-        row.addView(makeMetricTile(label1, val1, sub1), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        View spacer = new View(this);
-        row.addView(spacer, new LinearLayout.LayoutParams(dp(10), 1));
-        row.addView(makeMetricTile(label2, val2, sub2), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(makeMetricTile(label1, val1, sub1, null), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        row.addView(makeSpacer(dp(10)));
+        row.addView(makeMetricTile(label2, val2, sub2, null), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         parent.addView(row);
     }
 
-    private LinearLayout makeMetricTile(String label, String value, String sub) {
+    private LinearLayout makeMetricTile(String label, String value, String sub, View accessory) {
         LinearLayout tile = new LinearLayout(this);
         tile.setOrientation(LinearLayout.VERTICAL);
         tile.setPadding(dp(12), dp(10), dp(12), dp(10));
-        tile.setBackground(makeRoundedBg(0xFF1B273A, 16));
+        tile.setBackground(makeRoundedBg(theme.tileBg, 16));
 
-        tile.addView(makeText(label, 12f, 0xFF93A8BE, false));
-        TextView valTv = makeText(value, 16.5f, 0xFFFFFFFF, true);
+        LinearLayout headerRow = new LinearLayout(this);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        LinearLayout textCol = new LinearLayout(this);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+        textCol.addView(makeText(label, 12f, theme.textSecondary, false));
+        TextView valTv = makeText(value, 16f, theme.textPrimary, true);
         valTv.setPadding(0, dp(4), 0, 0);
-        tile.addView(valTv);
+        textCol.addView(valTv);
+        headerRow.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (accessory != null) {
+            headerRow.addView(accessory, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        }
+        tile.addView(headerRow);
+
         if (!TextUtils.isEmpty(sub)) {
-            TextView subTv = makeText(sub, 11.5f, 0xFF8AA0B8, false);
-            subTv.setPadding(0, dp(2), 0, 0);
+            TextView subTv = makeText(sub, 11.5f, theme.textSecondary, false);
+            subTv.setPadding(0, dp(3), 0, 0);
             tile.addView(subTv);
         }
         return tile;
+    }
+
+    private View makeSpacer(int widthPx) {
+        View v = new View(this);
+        v.setLayoutParams(new LinearLayout.LayoutParams(widthPx, 1));
+        return v;
+    }
+
+    private float computeSunProgress(String nowIso, String sunriseIso, String sunsetIso) {
+        int nowMin = parseMinutes(nowIso);
+        int srMin = parseMinutes(sunriseIso);
+        int ssMin = parseMinutes(sunsetIso);
+        if (nowMin < 0 || srMin < 0 || ssMin <= srMin) return -1f;
+        if (nowMin <= srMin) return 0f;
+        if (nowMin >= ssMin) return 1f;
+        return (nowMin - srMin) / (float) (ssMin - srMin);
+    }
+
+    private int parseMinutes(String iso) {
+        if (iso == null || iso.length() < 16) return -1;
+        try {
+            int h = Integer.parseInt(iso.substring(11, 13));
+            int m = Integer.parseInt(iso.substring(14, 16));
+            return h * 60 + m;
+        } catch (Exception e) {
+            return -1;
+        }
     }
 
     private void fetchWeatherAsync(PlaceLocation place, boolean silentRefreshing) {
@@ -616,10 +808,7 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this)
                 .setTitle("Find a place")
                 .setView(box)
-                .setPositiveButton("Search", (d, w) -> {
-                    String q = input.getText().toString().trim();
-                    handlePlaceQuery(q);
-                })
+                .setPositiveButton("Search", (d, w) -> handlePlaceQuery(input.getText().toString().trim()))
                 .setNeutralButton("Use my location", (d, w) -> requestLocationOrPrompt())
                 .setNegativeButton("Cancel", null)
                 .show();
@@ -630,7 +819,6 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "Enter at least two characters", Toast.LENGTH_SHORT).show();
             return;
         }
-        // Direct lat, lon support
         if (q.contains(",")) {
             String[] parts = q.split(",");
             if (parts.length == 2) {
@@ -642,6 +830,7 @@ public class MainActivity extends Activity {
                         return;
                     }
                     previewSceneIndex = -1;
+                    expandedForecastDay = -1;
                     fetchWeatherAsync(new PlaceLocation("Pinned location",
                             String.format(Locale.US, "%.4f, %.4f", lat, lon), lat, lon, false), false);
                     return;
@@ -672,6 +861,7 @@ public class MainActivity extends Activity {
                             .setTitle("Matching places")
                             .setItems(labels, (dialog, which) -> {
                                 previewSceneIndex = -1;
+                                expandedForecastDay = -1;
                                 fetchWeatherAsync(matches.get(which), false);
                             })
                             .setNegativeButton("Cancel", null)
@@ -729,7 +919,6 @@ public class MainActivity extends Activity {
             return;
         }
 
-        // Try best last-known location first for instant response
         Location best = null;
         String[] providers = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
                 ? new String[]{LocationManager.FUSED_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER, LocationManager.PASSIVE_PROVIDER}
@@ -794,6 +983,7 @@ public class MainActivity extends Activity {
 
     private void onDeviceLocationFound(Location loc) {
         previewSceneIndex = -1;
+        expandedForecastDay = -1;
         PlaceLocation current = new PlaceLocation(
                 "Current location",
                 String.format(Locale.US, "%.4f, %.4f", loc.getLatitude(), loc.getLongitude()),
@@ -818,8 +1008,6 @@ public class MainActivity extends Activity {
             legacyLocationListener = null;
         }
     }
-
-    // ---- Formatting & UI helpers ----
 
     private String formatTemp(double tempC) {
         if (Double.isNaN(tempC)) return "—";
@@ -846,14 +1034,11 @@ public class MainActivity extends Activity {
 
     private String formatUpdatedLabel(WeatherBundle b) {
         String clock = formatClock(b.current.localTimeIso);
-        if (b.fromCache) {
-            return "Saved weather · " + clock + " local";
-        }
-        return "As of " + clock + " local";
+        return (b.fromCache ? "Saved weather · " : "As of ") + clock + " local";
     }
 
     private void addSectionHeader(String title) {
-        TextView tv = makeText(title, 15.5f, 0xFFD9E6F5, true);
+        TextView tv = makeText(title, 15.5f, theme.textPrimary, true);
         tv.setPadding(dp(4), dp(4), dp(4), dp(8));
         rootContent.addView(tv);
     }

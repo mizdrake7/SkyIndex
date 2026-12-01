@@ -1,0 +1,93 @@
+package com.skyindex.weather.ui;
+
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.DashPathEffect;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.view.View;
+
+/**
+ * OxygenOS / One UI style Sunrise-to-Sunset parabolic daylight arc.
+ */
+public final class SunArcView extends View {
+
+    private final float progress; // 0..1 between sunrise and sunset
+    private final boolean isDay;
+    private final Paint trackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint arcPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint horizonPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint sunGlowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint sunCorePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path arcPath = new Path();
+    private final Path progressPath = new Path();
+
+    public SunArcView(Context context, float progress, boolean isDay) {
+        super(context);
+        this.progress = Math.max(0f, Math.min(1f, progress));
+        this.isDay = isDay;
+
+        float d = context.getResources().getDisplayMetrics().density;
+        trackPaint.setStyle(Paint.Style.STROKE);
+        trackPaint.setStrokeWidth(2.2f * d);
+        trackPaint.setColor(0x44FFFFFF);
+        trackPaint.setPathEffect(new DashPathEffect(new float[]{6f * d, 5f * d}, 0f));
+
+        arcPaint.setStyle(Paint.Style.STROKE);
+        arcPaint.setStrokeWidth(3f * d);
+        arcPaint.setStrokeCap(Paint.Cap.ROUND);
+        arcPaint.setColor(0xFFFFCA28);
+
+        horizonPaint.setStyle(Paint.Style.STROKE);
+        horizonPaint.setStrokeWidth(1.2f * d);
+        horizonPaint.setColor(0x33FFFFFF);
+
+        sunGlowPaint.setStyle(Paint.Style.FILL);
+        sunGlowPaint.setColor(0x55FFD54F);
+
+        sunCorePaint.setStyle(Paint.Style.FILL);
+        sunCorePaint.setColor(isDay ? 0xFFFFE082 : 0xFF90A4AE);
+    }
+
+    @Override
+    protected void onDraw(Canvas canvas) {
+        float w = getWidth();
+        float h = getHeight();
+        if (w <= 0 || h <= 0) return;
+
+        float padX = w * 0.08f;
+        float baseY = h * 0.82f;
+        float peakY = h * 0.16f;
+        float spanW = w - padX * 2f;
+
+        canvas.drawLine(padX * 0.5f, baseY, w - padX * 0.5f, baseY, horizonPaint);
+
+        arcPath.reset();
+        progressPath.reset();
+        int steps = 40;
+        for (int i = 0; i <= steps; i++) {
+            float t = i / (float) steps;
+            float x = padX + t * spanW;
+            float y = baseY - (4f * t * (1f - t)) * (baseY - peakY);
+            if (i == 0) arcPath.moveTo(x, y);
+            else arcPath.lineTo(x, y);
+
+            if (t <= progress) {
+                if (i == 0) progressPath.moveTo(x, y);
+                else progressPath.lineTo(x, y);
+            }
+        }
+        canvas.drawPath(arcPath, trackPaint);
+        if (isDay && progress > 0f) {
+            canvas.drawPath(progressPath, arcPaint);
+        }
+
+        float sx = padX + progress * spanW;
+        float sy = baseY - (4f * progress * (1f - progress)) * (baseY - peakY);
+        float d = getResources().getDisplayMetrics().density;
+        if (isDay) {
+            canvas.drawCircle(sx, sy, 10f * d, sunGlowPaint);
+        }
+        canvas.drawCircle(sx, sy, 5f * d, sunCorePaint);
+    }
+}

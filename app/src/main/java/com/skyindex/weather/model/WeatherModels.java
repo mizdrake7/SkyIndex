@@ -215,4 +215,47 @@ public final class WeatherModels {
         if (uv < 11.0) return "Very high";
         return "Extreme";
     }
+
+    public static String buildSmartInsight(WeatherBundle bundle, boolean useFahrenheit) {
+        if (bundle == null) return "";
+        CurrentWeather cw = bundle.current;
+        AirQuality aq = bundle.airQuality;
+
+        if (cw.weatherCode >= 95) {
+            return "Thunderstorm activity — stay indoors and avoid open areas.";
+        }
+        if (cw.isDay && ((!Double.isNaN(cw.temperatureC) && cw.temperatureC >= 36.0)
+                || (!Double.isNaN(cw.apparentTempC) && cw.apparentTempC >= 38.0))) {
+            return "Heat wave conditions — stay hydrated and limit midday sun exposure.";
+        }
+        if (aq.usAqi >= 151) {
+            return "Air quality is " + aqiCategory(aq.usAqi).toLowerCase(java.util.Locale.US)
+                    + " (" + aq.usAqi + " AQI) — reduce prolonged outdoor exertion.";
+        }
+        if (!Double.isNaN(cw.uvIndexMax) && cw.uvIndexMax >= 8.0) {
+            return String.format(java.util.Locale.US,
+                    "UV peaks at %.0f (%s) today — sun protection recommended.",
+                    cw.uvIndexMax, uvCategory(cw.uvIndexMax).toLowerCase(java.util.Locale.US));
+        }
+        for (int i = 0; i < Math.min(8, bundle.hourly.size()); i++) {
+            HourlyPoint hp = bundle.hourly.get(i);
+            if (hp.precipProb >= 60 && hp.timeIso != null && hp.timeIso.length() >= 16) {
+                return "Rain likely around " + hp.timeIso.substring(11, 16)
+                        + " (" + hp.precipProb + "% chance) — keep an umbrella handy.";
+            }
+        }
+        if (!Double.isNaN(cw.windGustsKmh) && cw.windGustsKmh >= 40.0) {
+            return String.format(java.util.Locale.US,
+                    "Breezy conditions with gusts up to %.0f km/h.", cw.windGustsKmh);
+        }
+        if (!Double.isNaN(cw.todayMaxC) && !Double.isNaN(cw.todayMinC)) {
+            double hi = useFahrenheit ? (cw.todayMaxC * 9.0 / 5.0 + 32.0) : cw.todayMaxC;
+            double lo = useFahrenheit ? (cw.todayMinC * 9.0 / 5.0 + 32.0) : cw.todayMinC;
+            return String.format(java.util.Locale.US,
+                    "Today's range: %d° to %d° — %s.",
+                    Math.round(lo), Math.round(hi),
+                    weatherCodeLabel(cw.weatherCode).toLowerCase(java.util.Locale.US));
+        }
+        return "";
+    }
 }
