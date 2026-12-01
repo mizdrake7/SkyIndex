@@ -13,14 +13,22 @@ public final class WeatherIconView extends View {
 
     private int weatherCode;
     private boolean isDay;
+    private int cutoutBgColor = 0xFF1A2436;
+    private boolean isLight = false;
     private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path boltPath = new Path();
 
     public WeatherIconView(Context context, int weatherCode, boolean isDay) {
+        this(context, weatherCode, isDay, false, 0xFF1A2436);
+    }
+
+    public WeatherIconView(Context context, int weatherCode, boolean isDay, boolean isLight, int cutoutBgColor) {
         super(context);
         this.weatherCode = weatherCode;
         this.isDay = isDay;
+        this.isLight = isLight;
+        this.cutoutBgColor = cutoutBgColor;
         fillPaint.setStyle(Paint.Style.FILL);
         strokePaint.setStyle(Paint.Style.STROKE);
         strokePaint.setStrokeCap(Paint.Cap.ROUND);
@@ -60,9 +68,9 @@ public final class WeatherIconView extends View {
                     );
                 }
             } else {
-                fillPaint.setColor(0xFFCFDFFF);
+                fillPaint.setColor(isLight ? 0xFF475569 : 0xFFCFDFFF);
                 canvas.drawCircle(cx, cy, 6.2f * u, fillPaint);
-                fillPaint.setColor(0xFF1A2436);
+                fillPaint.setColor(cutoutBgColor);
                 canvas.drawCircle(cx + 2.8f * u, cy - 1.8f * u, 5.4f * u, fillPaint);
             }
             return;
@@ -74,7 +82,10 @@ public final class WeatherIconView extends View {
         }
 
         // Cloud body
-        fillPaint.setColor(isStorm ? 0xFF90A4AE : 0xFFDCE7F3);
+        int cloudColor = isStorm
+                ? (isLight ? 0xFF64748B : 0xFF90A4AE)
+                : (isLight ? 0xFF94A3B8 : 0xFFDCE7F3);
+        fillPaint.setColor(cloudColor);
         float cloudY = (isRain || isSnow || isStorm || isFog) ? cy - 1.5f * u : cy + 1.0f * u;
         canvas.drawCircle(cx - 3.6f * u, cloudY + 1.2f * u, 3.8f * u, fillPaint);
         canvas.drawCircle(cx + 0.6f * u, cloudY - 1.2f * u, 4.8f * u, fillPaint);

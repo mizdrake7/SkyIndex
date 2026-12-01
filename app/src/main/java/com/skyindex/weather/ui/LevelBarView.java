@@ -19,6 +19,10 @@ public final class LevelBarView extends View {
     private final Paint dotBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     public LevelBarView(Context context, float fraction, int[] gradientColors) {
+        this(context, fraction, gradientColors, 0xFF0A101B);
+    }
+
+    public LevelBarView(Context context, float fraction, int[] gradientColors, int dotBorderColor) {
         super(context);
         this.fraction = Math.max(0f, Math.min(1f, fraction));
         this.gradientColors = gradientColors;
@@ -26,7 +30,7 @@ public final class LevelBarView extends View {
         dotPaint.setStyle(Paint.Style.FILL);
         dotPaint.setColor(0xFFFFFFFF);
         dotBorderPaint.setStyle(Paint.Style.STROKE);
-        dotBorderPaint.setColor(0xFF0A101B);
+        dotBorderPaint.setColor(dotBorderColor);
         dotBorderPaint.setStrokeWidth(2f * context.getResources().getDisplayMetrics().density);
     }
 

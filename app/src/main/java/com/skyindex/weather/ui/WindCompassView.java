@@ -17,14 +17,18 @@ public final class WindCompassView extends View {
     private final Path arrowPath = new Path();
 
     public WindCompassView(Context context, int directionDeg) {
+        this(context, directionDeg, 0x44FFFFFF);
+    }
+
+    public WindCompassView(Context context, int directionDeg, int ringColor) {
         super(context);
         this.directionDeg = directionDeg;
         float d = context.getResources().getDisplayMetrics().density;
         ringPaint.setStyle(Paint.Style.STROKE);
         ringPaint.setStrokeWidth(1.5f * d);
-        ringPaint.setColor(0x44FFFFFF);
+        ringPaint.setColor(ringColor);
         arrowPaint.setStyle(Paint.Style.FILL);
-        arrowPaint.setColor(0xFF7DD3FC);
+        arrowPaint.setColor(0xFF38BDF8);
     }
 
     @Override

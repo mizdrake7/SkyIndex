@@ -34,11 +34,16 @@ public final class MinutelyRainView extends View {
     }
 
     public void setData(List<MinutelyPoint> minutely, int labelColor) {
+        setData(minutely, labelColor, 0x1EFFFFFF);
+    }
+
+    public void setData(List<MinutelyPoint> minutely, int labelColor, int trackColor) {
         points.clear();
         if (minutely != null) {
             points.addAll(minutely);
         }
         labelPaint.setColor(labelColor);
+        trackPaint.setColor(trackColor);
         invalidate();
     }
 

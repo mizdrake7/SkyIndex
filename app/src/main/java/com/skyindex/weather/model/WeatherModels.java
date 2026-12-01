@@ -102,6 +102,76 @@ public final class WeatherModels {
         }
     }
 
+    public enum PrecipUnit {
+        MM("mm"),
+        IN("in");
+
+        public final String label;
+
+        PrecipUnit(String label) {
+            this.label = label;
+        }
+
+        public static PrecipUnit fromKey(String key) {
+            return "in".equalsIgnoreCase(key) ? IN : MM;
+        }
+    }
+
+    public enum VisUnit {
+        KM("km"),
+        MI("mi");
+
+        public final String label;
+
+        VisUnit(String label) {
+            this.label = label;
+        }
+
+        public static VisUnit fromKey(String key) {
+            return "mi".equalsIgnoreCase(key) ? MI : KM;
+        }
+    }
+
+    public enum PressUnit {
+        HPA("hPa"),
+        INHG("inHg"),
+        MMHG("mmHg");
+
+        public final String label;
+
+        PressUnit(String label) {
+            this.label = label;
+        }
+
+        public static PressUnit fromKey(String key) {
+            if ("inhg".equalsIgnoreCase(key)) return INHG;
+            if ("mmhg".equalsIgnoreCase(key)) return MMHG;
+            return HPA;
+        }
+    }
+
+    public enum WeatherModel {
+        AUTO("", "Best Match (Auto)"),
+        ECMWF("ecmwf_ifs025", "ECMWF IFS"),
+        GFS("gfs_seamless", "NOAA GFS"),
+        ICON("icon_seamless", "DWD ICON");
+
+        public final String apiValue;
+        public final String displayName;
+
+        WeatherModel(String apiValue, String displayName) {
+            this.apiValue = apiValue;
+            this.displayName = displayName;
+        }
+
+        public static WeatherModel fromKey(String key) {
+            if ("ECMWF".equalsIgnoreCase(key)) return ECMWF;
+            if ("GFS".equalsIgnoreCase(key)) return GFS;
+            if ("ICON".equalsIgnoreCase(key)) return ICON;
+            return AUTO;
+        }
+    }
+
     public static final class MoonInfo {
         public final String phaseName;
         public final double phaseFraction; // 0 = New, 0.5 = Full, 1 = New
@@ -137,6 +207,11 @@ public final class WeatherModels {
         public double windGustsKmh = Double.NaN;
         public int windDirectionDeg = -1;
         public double visibilityMeters = Double.NaN;
+        public double freezingLevelM = Double.NaN;
+        public double elevationM = Double.NaN;
+        public double solarRadiationWm2 = Double.NaN;
+        public double capeJkg = Double.NaN;
+        public double vpdKpa = Double.NaN;
         public double uvIndex = Double.NaN;
         public double uvIndexMax = Double.NaN;
         public double todayMaxC = Double.NaN;
@@ -208,6 +283,7 @@ public final class WeatherModels {
         public double windSpeedKmh = Double.NaN;
         public double windGustsKmh = Double.NaN;
         public double precipitationMm = Double.NaN;
+        public double freezingLevelM = Double.NaN;
         public double uvIndex = Double.NaN;
         public int weatherCode = 0;
         public int precipProb = -1;
@@ -221,6 +297,7 @@ public final class WeatherModels {
         public double minTempC = Double.NaN;
         public int precipProbMax = -1;
         public double precipitationSumMm = Double.NaN;
+        public double snowfallSumCm = Double.NaN;
         public double precipitationHours = Double.NaN;
         public double sunshineDurationSec = Double.NaN;
         public double windSpeedMaxKmh = Double.NaN;
@@ -238,6 +315,7 @@ public final class WeatherModels {
         public final List<DailyForecast> daily = new ArrayList<>();
         public long fetchedAtMillis = 0L;
         public boolean fromCache = false;
+        public String modelLabel = "";
     }
 
     public static String weatherCodeLabel(int code) {
@@ -355,6 +433,38 @@ public final class WeatherModels {
         }
     }
 
+    public static String formatPrecip(double mm, PrecipUnit unit) {
+        if (Double.isNaN(mm)) return "—";
+        PrecipUnit u = unit != null ? unit : PrecipUnit.MM;
+        if (u == PrecipUnit.IN) {
+            return String.format(java.util.Locale.US, "%.2f in", mm / 25.4);
+        }
+        return String.format(java.util.Locale.US, "%.1f mm", mm);
+    }
+
+    public static String formatVisibility(double meters, VisUnit unit) {
+        if (Double.isNaN(meters)) return "—";
+        VisUnit u = unit != null ? unit : VisUnit.KM;
+        if (u == VisUnit.MI) {
+            return String.format(java.util.Locale.US, "%.1f mi", (meters / 1000.0) * 0.621371);
+        }
+        return String.format(java.util.Locale.US, "%.1f km", meters / 1000.0);
+    }
+
+    public static String formatPressure(double hpa, PressUnit unit) {
+        if (Double.isNaN(hpa)) return "—";
+        PressUnit u = unit != null ? unit : PressUnit.HPA;
+        switch (u) {
+            case INHG:
+                return String.format(java.util.Locale.US, "%.2f inHg", hpa * 0.02953);
+            case MMHG:
+                return String.format(java.util.Locale.US, "%.0f mmHg", hpa * 0.750062);
+            case HPA:
+            default:
+                return String.format(java.util.Locale.US, "%.0f hPa", hpa);
+        }
+    }
+
     public static double computeWetBulbC(double tempC, int humidityPercent) {
         if (Double.isNaN(tempC) || humidityPercent < 5 || humidityPercent > 100) {
             return Double.NaN;
@@ -365,6 +475,51 @@ public final class WeatherModels {
                 - Math.atan(rh - 1.676331)
                 + 0.00391838 * Math.pow(rh, 1.5) * Math.atan(0.023101 * rh)
                 - 4.686035;
+    }
+
+    public static double computeAirDensityKgM3(double pressureHpa, double tempC) {
+        if (Double.isNaN(pressureHpa) || Double.isNaN(tempC) || pressureHpa <= 0) {
+            return Double.NaN;
+        }
+        double tK = tempC + 273.15;
+        if (tK <= 0) return Double.NaN;
+        return (pressureHpa * 100.0) / (287.05 * tK);
+    }
+
+    public static double computeAbsoluteHumidityGm3(double tempC, int humidityPercent) {
+        if (Double.isNaN(tempC) || humidityPercent < 0 || humidityPercent > 100) {
+            return Double.NaN;
+        }
+        double tK = tempC + 273.15;
+        if (tK <= 0) return Double.NaN;
+        double es = 6.112 * Math.exp((17.67 * tempC) / (tempC + 243.5));
+        double e = es * (humidityPercent / 100.0);
+        return (e * 216.68) / tK;
+    }
+
+    public static String capeCategory(double cape) {
+        if (Double.isNaN(cape) || cape < 0) return "";
+        if (cape < 300.0) return "Stable";
+        if (cape < 1000.0) return "Marginal";
+        if (cape < 2500.0) return "Moderate storm energy";
+        return "High storm potential";
+    }
+
+    public static String vpdCategory(double vpd) {
+        if (Double.isNaN(vpd) || vpd < 0) return "";
+        if (vpd < 0.4) return "Humid air";
+        if (vpd <= 1.2) return "Balanced";
+        if (vpd <= 1.6) return "Dry air";
+        return "Very dry";
+    }
+
+    public static String solarCategory(double wm2) {
+        if (Double.isNaN(wm2) || wm2 < 0) return "";
+        if (wm2 <= 10.0) return "Night / dark";
+        if (wm2 < 200.0) return "Low";
+        if (wm2 < 600.0) return "Moderate";
+        if (wm2 < 850.0) return "Strong";
+        return "Intense";
     }
 
     public static MoonInfo computeMoonPhase(String dateIso) {

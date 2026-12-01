@@ -8,6 +8,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.location.Location;
@@ -25,8 +26,12 @@ import android.text.InputType;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import android.widget.EditText;
@@ -48,15 +53,21 @@ import com.skyindex.weather.model.WeatherModels.DailyForecast;
 import com.skyindex.weather.model.WeatherModels.HourlyPoint;
 import com.skyindex.weather.model.WeatherModels.MoonInfo;
 import com.skyindex.weather.model.WeatherModels.PlaceLocation;
+import com.skyindex.weather.model.WeatherModels.PrecipUnit;
+import com.skyindex.weather.model.WeatherModels.PressUnit;
+import com.skyindex.weather.model.WeatherModels.VisUnit;
 import com.skyindex.weather.model.WeatherModels.WeatherBundle;
+import com.skyindex.weather.model.WeatherModels.WeatherModel;
 import com.skyindex.weather.model.WeatherModels.WeatherScene;
 import com.skyindex.weather.model.WeatherModels.WindUnit;
 import com.skyindex.weather.ui.AnimatedWeatherEmblemView;
 import com.skyindex.weather.ui.AnimatedWeatherHeroView;
 import com.skyindex.weather.ui.HourlyChartView;
+import com.skyindex.weather.ui.HourlyChartView.ChartMode;
 import com.skyindex.weather.ui.LevelBarView;
 import com.skyindex.weather.ui.MinutelyRainView;
 import com.skyindex.weather.ui.MonetTheme;
+import com.skyindex.weather.ui.MonetTheme.ThemeMode;
 import com.skyindex.weather.ui.MoonPhaseView;
 import com.skyindex.weather.ui.PullToRefreshLayout;
 import com.skyindex.weather.ui.SunArcView;
@@ -111,6 +122,13 @@ public class MainActivity extends Activity {
     private boolean useFahrenheit = false;
     private boolean use12Hour = false;
     private WindUnit windUnit = WindUnit.KMH;
+    private PrecipUnit precipUnit = PrecipUnit.MM;
+    private VisUnit visUnit = VisUnit.KM;
+    private PressUnit pressUnit = PressUnit.HPA;
+    private ThemeMode themeMode = ThemeMode.AUTO;
+    private WeatherModel weatherModel = WeatherModel.AUTO;
+    private ChartMode chartMode = ChartMode.TEMP;
+    private boolean showExtendedForecast = false;
     private int previewSceneIndex = -1;
     private int expandedForecastDay = -1;
     private int selectedHourIndex = -1;
@@ -127,12 +145,18 @@ public class MainActivity extends Activity {
         executor = Executors.newSingleThreadExecutor();
         mainHandler = new Handler(Looper.getMainLooper());
         repository = new WeatherRepository(this);
-        theme = MonetTheme.resolve(this);
         useFahrenheit = repository.isUseFahrenheit();
         use12Hour = repository.isUse12Hour();
         windUnit = repository.getWindUnit();
+        precipUnit = repository.getPrecipUnit();
+        visUnit = repository.getVisUnit();
+        pressUnit = repository.getPressUnit();
+        themeMode = repository.getThemeMode();
+        weatherModel = repository.getWeatherModel();
+        theme = MonetTheme.resolve(this, themeMode);
 
         buildShellUi();
+        applyThemeShell();
 
         WeatherBundle cached = repository.loadCachedWeather();
         if (cached != null) {
@@ -155,13 +179,8 @@ public class MainActivity extends Activity {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        theme = MonetTheme.resolve(this);
-        if (outerLayout != null) {
-            outerLayout.setBackgroundColor(theme.windowBg);
-        }
-        if (pullRefreshLayout != null) {
-            pullRefreshLayout.setColors(theme.cardBg, theme.accentText);
-        }
+        theme = MonetTheme.resolve(this, themeMode);
+        applyThemeShell();
         if (currentBundle != null) {
             renderWeather(currentBundle);
         }
@@ -170,10 +189,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        theme = MonetTheme.resolve(this);
-        if (pullRefreshLayout != null) {
-            pullRefreshLayout.setColors(theme.cardBg, theme.accentText);
-        }
+        theme = MonetTheme.resolve(this, themeMode);
+        applyThemeShell();
         if (heroAnimView != null) heroAnimView.resumeAnimation();
         if (heroEmblemView != null) heroEmblemView.resumeAnimation();
     }
@@ -194,14 +211,72 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 
+    private void applyThemeShell() {
+        if (outerLayout != null) {
+            outerLayout.setBackgroundColor(theme.windowBg);
+        }
+        if (statusBanner != null) {
+            statusBanner.setTextColor(theme.accentText);
+        }
+        if (pullRefreshLayout != null) {
+            pullRefreshLayout.setColors(theme.cardBg, theme.accentText);
+        }
+        if (placeButton != null) {
+            placeButton.setBackground(makeRoundedBg(theme.pillBg, 20));
+            placeButton.setTextColor(theme.pillText);
+        }
+        if (unitButton != null) {
+            unitButton.setBackground(makeRoundedBg(theme.pillBg, 20));
+            unitButton.setTextColor(theme.pillText);
+        }
+        if (moreButton != null) {
+            moreButton.setBackground(makeRoundedBg(theme.accentBg, 20));
+            moreButton.setTextColor(0xFFFFFFFF);
+        }
+        applySystemBarAppearance();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applySystemBarAppearance() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowInsetsController ctrl = getWindow().getInsetsController();
+                if (ctrl != null) {
+                    int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                            | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                    ctrl.setSystemBarsAppearance(theme.isLight ? mask : 0, mask);
+                }
+            } else {
+                View decor = getWindow().getDecorView();
+                int flags = decor.getSystemUiVisibility();
+                if (theme.isLight) {
+                    flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                } else {
+                    flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                }
+                decor.setSystemUiVisibility(flags);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    @SuppressWarnings("deprecation")
     private void buildShellUi() {
         outerLayout = new LinearLayout(this);
         outerLayout.setOrientation(LinearLayout.VERTICAL);
         outerLayout.setBackgroundColor(theme.windowBg);
 
         outerLayout.setOnApplyWindowInsetsListener((v, insets) -> {
-            int top = insets.getSystemWindowInsetTop();
-            int bottom = insets.getSystemWindowInsetBottom();
+            int top;
+            int bottom;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
+                top = bars.top;
+                bottom = bars.bottom;
+            } else {
+                top = insets.getSystemWindowInsetTop();
+                bottom = insets.getSystemWindowInsetBottom();
+            }
             v.setPadding(0, top, 0, bottom);
             return insets;
         });
@@ -310,6 +385,7 @@ public class MainActivity extends Activity {
         actions.addView(locBtn, lp1);
 
         Button searchBtn = makePillButton("Search for a place", theme.pillBg);
+        searchBtn.setTextColor(theme.pillText);
         searchBtn.setOnClickListener(v -> showPlaceDialog());
         actions.addView(searchBtn, new LinearLayout.LayoutParams(0, dp(42), 1f));
 
@@ -395,8 +471,12 @@ public class MainActivity extends Activity {
                 : liveScene;
         boolean heavy = cw.weatherCode == 65 || cw.weatherCode == 82 || cw.weatherCode >= 95;
 
-        // 1. ANIMATED TOP HERO CARD
-        FrameLayout heroFrame = new FrameLayout(this);
+        // 1. ANIMATED TOP HERO CARD (swipe left/right to switch saved places)
+        SwipeHeroFrame heroFrame = new SwipeHeroFrame(this, direction -> {
+            if (recents.size() > 1) {
+                cycleSavedPlace(recents, bundle.location, direction);
+            }
+        });
         LinearLayout.LayoutParams heroLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         heroLp.bottomMargin = dp(12);
@@ -517,11 +597,11 @@ public class MainActivity extends Activity {
             LinearLayout minCard = makeCard(theme.cardBg);
             minCard.setPadding(dp(14), dp(12), dp(14), dp(10));
             minCard.addView(makeText("Precipitation · Next 2 hours", 12f, theme.textSecondary, false));
-            TextView minTitle = makeText(minutelySummary, 14f, 0xFF7DD3FC, true);
+            TextView minTitle = makeText(minutelySummary, 14f, theme.isLight ? 0xFF0284C7 : 0xFF7DD3FC, true);
             minTitle.setPadding(0, dp(2), 0, dp(8));
             minCard.addView(minTitle);
             MinutelyRainView minView = new MinutelyRainView(this);
-            minView.setData(bundle.minutely, theme.textSecondary);
+            minView.setData(bundle.minutely, theme.textSecondary, theme.barTrack);
             minCard.addView(minView, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, dp(58)));
             rootContent.addView(minCard);
@@ -530,6 +610,7 @@ public class MainActivity extends Activity {
         // 3. WEATHER DETAILS ON TOP (Current Date Data First!)
         addSectionHeader("Weather details");
         LinearLayout detailsCard = makeCard(theme.cardBg);
+        detailsCard.setPadding(dp(12), dp(10), dp(12), dp(10));
 
         String windVal = WeatherModels.formatWind(cw.windSpeedKmh, windUnit);
         if (!Double.isNaN(cw.windSpeedKmh) && cw.windDirectionDeg >= 0) {
@@ -550,27 +631,32 @@ public class MainActivity extends Activity {
         String uvVal = Double.isNaN(cw.uvIndex) ? "—" : String.format(Locale.US, "%.1f %s", cw.uvIndex, WeatherModels.uvCategory(cw.uvIndex)).trim();
         String uvSub = Double.isNaN(cw.uvIndexMax) ? "" : String.format(Locale.US, "Max %.0f today", cw.uvIndexMax);
 
-        String visVal = Double.isNaN(cw.visibilityMeters) ? "—" : String.format(Locale.US, "%.1f km", cw.visibilityMeters / 1000.0);
+        String visVal = WeatherModels.formatVisibility(cw.visibilityMeters, visUnit);
         String visSub = liveScene == WeatherScene.HAZE ? "Hazy conditions" : WeatherModels.visibilityLabel(cw.visibilityMeters);
-        String pressVal = Double.isNaN(cw.surfacePressureHpa)
-                ? (Double.isNaN(cw.pressureMslHpa) ? "—" : String.format(Locale.US, "%.0f hPa", cw.pressureMslHpa))
-                : String.format(Locale.US, "%.0f hPa", cw.surfacePressureHpa);
+        double pressRaw = !Double.isNaN(cw.surfacePressureHpa) ? cw.surfacePressureHpa : cw.pressureMslHpa;
+        String pressVal = WeatherModels.formatPressure(pressRaw, pressUnit);
         String pressArrow = "";
         if ("Rising".equals(cw.pressureTrend)) pressArrow = "↑ Rising";
         else if ("Falling".equals(cw.pressureTrend)) pressArrow = "↓ Falling";
         else if ("Steady".equals(cw.pressureTrend)) pressArrow = "→ Steady";
-        String mslPart = !Double.isNaN(cw.pressureMslHpa) ? String.format(Locale.US, "MSL %.0f", cw.pressureMslHpa) : "";
+        String mslPart = !Double.isNaN(cw.pressureMslHpa) ? ("MSL " + WeatherModels.formatPressure(cw.pressureMslHpa, pressUnit)) : "";
         String pressSub = joinParts(" · ", pressArrow, mslPart);
         String cloudVal = cw.cloudCoverPercent >= 0 ? cw.cloudCoverPercent + "%" : "—";
         String cloudSub = (!Double.isNaN(cw.sunshineDurationSec) && cw.sunshineDurationSec >= 0)
                 ? String.format(Locale.US, "%.1fh sunshine", cw.sunshineDurationSec / 3600.0)
                 : "";
-        String rainVal = Double.isNaN(cw.precipitationMm) ? "—" : String.format(Locale.US, "%.1f mm", cw.precipitationMm);
+        if (!Double.isNaN(cw.temperatureC) && cw.temperatureC <= 8.0 && !Double.isNaN(cw.freezingLevelM)) {
+            String fl = visUnit == VisUnit.MI
+                    ? String.format(Locale.US, "Freeze %.0f ft", cw.freezingLevelM * 3.28084)
+                    : String.format(Locale.US, "Freeze %.0f m", cw.freezingLevelM);
+            cloudSub = joinParts(" · ", cloudSub, fl);
+        }
+        String rainVal = WeatherModels.formatPrecip(cw.precipitationMm, precipUnit);
         String rainSub = "";
         if (!bundle.daily.isEmpty()) {
             DailyForecast todayDf = bundle.daily.get(0);
             if (!Double.isNaN(todayDf.precipitationSumMm) && todayDf.precipitationSumMm > 0.0) {
-                rainSub = String.format(Locale.US, "Today %.1f mm", todayDf.precipitationSumMm);
+                rainSub = "Today " + WeatherModels.formatPrecip(todayDf.precipitationSumMm, precipUnit);
                 if (!Double.isNaN(cw.precipitationHours) && cw.precipitationHours > 0.0) {
                     rainSub += String.format(Locale.US, " (%.0fh)", cw.precipitationHours);
                 }
@@ -588,7 +674,7 @@ public class MainActivity extends Activity {
         row1.addView(makeSpacer(dp(10)));
 
         LinearLayout windTile = makeMetricTile("Wind", windVal, windSub,
-                new WindCompassView(this, cw.windDirectionDeg));
+                new WindCompassView(this, cw.windDirectionDeg, theme.divider));
         row1.addView(windTile, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         detailsCard.addView(row1);
 
@@ -597,7 +683,7 @@ public class MainActivity extends Activity {
         row2.setOrientation(LinearLayout.HORIZONTAL);
         row2.setPadding(0, dp(2), 0, dp(6));
         float uvFrac = Double.isNaN(cw.uvIndex) ? 0f : (float) Math.min(1.0, cw.uvIndex / 11.0);
-        LevelBarView uvBar = new LevelBarView(this, uvFrac, new int[]{0xFF34D399, 0xFFFACC15, 0xFFFB923C, 0xFFEF4444, 0xFFC084FC});
+        LevelBarView uvBar = new LevelBarView(this, uvFrac, new int[]{0xFF34D399, 0xFFFACC15, 0xFFFB923C, 0xFFEF4444, 0xFFC084FC}, theme.tileBg);
         LinearLayout uvTile = makeMetricTile("UV index", uvVal, uvSub, null);
         LinearLayout.LayoutParams uvBarLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(10));
         uvBarLp.topMargin = dp(4);
@@ -627,7 +713,7 @@ public class MainActivity extends Activity {
 
         LinearLayout row4 = new LinearLayout(this);
         row4.setOrientation(LinearLayout.HORIZONTAL);
-        row4.setPadding(0, dp(2), 0, dp(4));
+        row4.setPadding(0, dp(2), 0, dp(2));
         row4.addView(makeMetricTile("Rain now", rainVal, rainSub, null),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         row4.addView(makeSpacer(dp(10)));
@@ -642,12 +728,12 @@ public class MainActivity extends Activity {
         row4.addView(moonTile, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         detailsCard.addView(row4);
 
-        // Daylight Sun Arc (tightly fitted to SunArcView height)
+        // Daylight Sun Arc — clean v1.4 layout with tight top spacing above text & graph
         float sunProgress = computeSunProgress(cw.localTimeIso, cw.sunriseIso, cw.sunsetIso);
         if (sunProgress >= 0f) {
             LinearLayout arcBox = new LinearLayout(this);
             arcBox.setOrientation(LinearLayout.VERTICAL);
-            arcBox.setPadding(dp(12), dp(8), dp(12), dp(8));
+            arcBox.setPadding(dp(12), dp(6), dp(12), dp(8));
             arcBox.setBackground(makeRoundedBg(theme.tileBg, 16));
             LinearLayout.LayoutParams abLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -676,35 +762,17 @@ public class MainActivity extends Activity {
             }
             arcBox.addView(arcHeader);
 
-            SunArcView sunArc = new SunArcView(this, sunProgress, cw.isDay);
-            LinearLayout.LayoutParams sunArcLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44));
-            sunArcLp.topMargin = dp(2);
-            arcBox.addView(sunArc, sunArcLp);
+            SunArcView sunArc = new SunArcView(this, sunProgress, cw.isDay, theme.isLight);
+            arcBox.addView(sunArc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)));
 
             LinearLayout sunLabels = new LinearLayout(this);
             sunLabels.setOrientation(LinearLayout.HORIZONTAL);
             TextView srTv = makeText("Sunrise " + formatClock(cw.sunriseIso), 11.5f, theme.textSecondary, false);
-            TextView noonTv = makeText("Noon " + solar.solarNoon, 11.5f, theme.textSecondary, false);
-            noonTv.setGravity(Gravity.CENTER);
             TextView ssTv = makeText("Sunset " + formatClock(cw.sunsetIso), 11.5f, theme.textSecondary, false);
             ssTv.setGravity(Gravity.END);
             sunLabels.addView(srTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            sunLabels.addView(noonTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             sunLabels.addView(ssTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             arcBox.addView(sunLabels);
-
-            String skyNote = "Dawn " + solar.civilDawn + " · Dusk " + solar.civilDusk;
-            if (!Double.isNaN(solar.maxElevationDeg)) {
-                skyNote += String.format(Locale.US, " · Peak %.0f°", solar.maxElevationDeg);
-            }
-            if (!cw.isDay) {
-                skyNote += " · Sky: " + AstronomyCalculator.computeStargazingQuality(
-                        cw.cloudCoverPercent, cw.visibilityMeters, cw.precipitationMm, moon.illuminationPercent);
-            }
-            TextView skyNoteTv = makeText(skyNote, 11f, theme.textSecondary, false);
-            skyNoteTv.setGravity(Gravity.CENTER);
-            skyNoteTv.setPadding(0, dp(3), 0, 0);
-            arcBox.addView(skyNoteTv);
 
             arcBox.setOnClickListener(v -> showAstronomyDialog(moon, solar, cw, aq));
             detailsCard.addView(arcBox, abLp);
@@ -727,7 +795,7 @@ public class MainActivity extends Activity {
                 float aqiFrac = Math.min(1f, aq.usAqi / 300f);
                 LevelBarView aqiBar = new LevelBarView(this, aqiFrac, new int[]{
                         0xFF34D399, 0xFFFBBF24, 0xFFFB923C, 0xFFF87171, 0xFFC084FC, 0xFFEF4444
-                });
+                }, theme.cardBg);
                 LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, dp(16));
                 barLp.topMargin = dp(8);
@@ -777,8 +845,41 @@ public class MainActivity extends Activity {
                 chartCard.setPadding(dp(10), dp(8), dp(10), dp(6));
                 LinearLayout.LayoutParams chartCardLp = (LinearLayout.LayoutParams) chartCard.getLayoutParams();
                 chartCardLp.bottomMargin = dp(10);
-                HourlyChartView chartView = new HourlyChartView(this);
-                chartView.setData(bundle.hourly, useFahrenheit, theme.accentText, theme.textPrimary);
+
+                final HourlyChartView chartView = new HourlyChartView(this);
+                chartView.setData(bundle.hourly, chartMode, useFahrenheit, windUnit, theme.accentText, theme.textPrimary);
+
+                LinearLayout modeRow = new LinearLayout(this);
+                modeRow.setOrientation(LinearLayout.HORIZONTAL);
+                modeRow.setPadding(dp(4), 0, dp(4), dp(6));
+                final ChartMode[] modes = ChartMode.values();
+                final List<TextView> modeChips = new ArrayList<>();
+                for (int m = 0; m < modes.length; m++) {
+                    final ChartMode cm = modes[m];
+                    boolean active = (cm == chartMode);
+                    TextView chip = makeChip(
+                            cm.label,
+                            active ? theme.accentBg : theme.tileBg,
+                            active ? 0xFFFFFFFF : theme.textSecondary
+                    );
+                    chip.setPadding(dp(10), dp(4), dp(10), dp(4));
+                    LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    if (m < modes.length - 1) mlp.setMarginEnd(dp(6));
+                    chip.setOnClickListener(v -> {
+                        chartMode = cm;
+                        for (int k = 0; k < modes.length; k++) {
+                            boolean sel = (modes[k] == chartMode);
+                            modeChips.get(k).setBackground(makeRoundedBg(sel ? theme.accentBg : theme.tileBg, 14));
+                            modeChips.get(k).setTextColor(sel ? 0xFFFFFFFF : theme.textSecondary);
+                        }
+                        chartView.setData(bundle.hourly, chartMode, useFahrenheit, windUnit, theme.accentText, theme.textPrimary);
+                    });
+                    modeChips.add(chip);
+                    modeRow.addView(chip, mlp);
+                }
+                chartCard.addView(modeRow);
+
                 chartCard.addView(chartView, new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, dp(76)));
                 rootContent.addView(chartCard);
@@ -808,7 +909,8 @@ public class MainActivity extends Activity {
                 item.setGravity(Gravity.CENTER);
                 item.setPadding(dp(8), dp(10), dp(8), dp(10));
                 boolean isHighlighted = (selectedHourIndex == i) || (selectedHourIndex < 0 && i == 0);
-                item.setBackground(makeRoundedBg(isHighlighted ? theme.activeTileBg : theme.cardBg, 18, theme.divider));
+                int tileColor = isHighlighted ? theme.activeTileBg : theme.cardBg;
+                item.setBackground(makeRoundedBg(tileColor, 18, theme.divider));
 
                 LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(78), ViewGroup.LayoutParams.MATCH_PARENT);
                 if (i < bundle.hourly.size() - 1) ilp.setMarginEnd(dp(8));
@@ -818,7 +920,7 @@ public class MainActivity extends Activity {
                 hTime.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
                 hTime.setSingleLine(true);
 
-                WeatherIconView icon = new WeatherIconView(this, hp.weatherCode, hp.isDay);
+                WeatherIconView icon = new WeatherIconView(this, hp.weatherCode, hp.isDay, theme.isLight, tileColor);
                 LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(28), dp(28));
                 iconLp.gravity = Gravity.CENTER_HORIZONTAL;
                 iconLp.topMargin = dp(6);
@@ -870,19 +972,69 @@ public class MainActivity extends Activity {
             rootContent.addView(gap, new LinearLayout.LayoutParams(1, dp(8)));
         }
 
-        // 6. 7-DAY FORECAST (BELOW!) — Tap any day to expand inline details
+        // 6. 7-DAY / 14-DAY FORECAST (BELOW!) — Tap any day to expand inline details
         if (!bundle.daily.isEmpty()) {
-            addSectionHeader("7-day forecast");
+            String forecastTitle = (showExtendedForecast && bundle.daily.size() > 7)
+                    ? bundle.daily.size() + "-day forecast"
+                    : "7-day forecast";
+            addSectionHeader(forecastTitle);
             LinearLayout forecastCard = makeCard(theme.cardBg);
             populateForecastCard(forecastCard, bundle);
             rootContent.addView(forecastCard);
         }
 
-        TextView footer = makeText(
-                (theme.isMonetActive ? "Monet Dynamic Theme · " : "")
-                        + "Weather by Open-Meteo · Air data from CAMS · GeoNames & OpenStreetMap",
-                11.5f, theme.textSecondary, false
+        // 7. ATMOSPHERE & SOLAR PHYSICS (Solar irradiance, CAPE, VPD, Elevation, Air density, Absolute humidity)
+        double airDensity = WeatherModels.computeAirDensityKgM3(
+                !Double.isNaN(cw.surfacePressureHpa) ? cw.surfacePressureHpa : cw.pressureMslHpa,
+                cw.temperatureC
         );
+        double absHumidity = WeatherModels.computeAbsoluteHumidityGm3(cw.temperatureC, cw.humidityPercent);
+        boolean hasAtmo = !Double.isNaN(cw.solarRadiationWm2) || !Double.isNaN(cw.capeJkg)
+                || !Double.isNaN(cw.vpdKpa) || !Double.isNaN(cw.elevationM) || !Double.isNaN(airDensity);
+        if (hasAtmo) {
+            addSectionHeader("Atmosphere & solar");
+            LinearLayout atmoCard = makeCard(theme.cardBg);
+            atmoCard.setPadding(dp(12), dp(10), dp(12), dp(10));
+
+            String solVal = Double.isNaN(cw.solarRadiationWm2)
+                    ? "—"
+                    : String.format(Locale.US, "%.0f W/m²", cw.solarRadiationWm2);
+            String solSub = WeatherModels.solarCategory(cw.solarRadiationWm2);
+
+            String capeVal = Double.isNaN(cw.capeJkg)
+                    ? "—"
+                    : String.format(Locale.US, "%.0f J/kg", cw.capeJkg);
+            String capeSub = WeatherModels.capeCategory(cw.capeJkg);
+
+            String vpdVal = Double.isNaN(cw.vpdKpa)
+                    ? (Double.isNaN(absHumidity) ? "—" : String.format(Locale.US, "%.1f g/m³", absHumidity))
+                    : String.format(Locale.US, "%.2f kPa", cw.vpdKpa);
+            String absHumPart = Double.isNaN(absHumidity) ? "" : String.format(Locale.US, "Abs %.1f g/m³", absHumidity);
+            String vpdSub = joinParts(" · ", WeatherModels.vpdCategory(cw.vpdKpa), absHumPart);
+
+            String elevVal = Double.isNaN(cw.elevationM)
+                    ? (Double.isNaN(airDensity) ? "—" : String.format(Locale.US, "%.2f kg/m³", airDensity))
+                    : (visUnit == VisUnit.MI
+                        ? String.format(Locale.US, "%.0f ft", cw.elevationM * 3.28084)
+                        : String.format(Locale.US, "%.0f m", cw.elevationM));
+            String elevSub = Double.isNaN(airDensity) ? "" : String.format(Locale.US, "Air %.2f kg/m³", airDensity);
+
+            addMetricRow(atmoCard, "Solar irradiance", solVal, solSub, "Storm energy (CAPE)", capeVal, capeSub);
+            addMetricRow(atmoCard, "Dryness (VPD)", vpdVal, vpdSub, "Elevation", elevVal, elevSub);
+            rootContent.addView(atmoCard);
+        }
+
+        StringBuilder footerText = new StringBuilder();
+        if (theme.mode == ThemeMode.AMOLED) {
+            footerText.append("AMOLED Black · ");
+        } else if (theme.mode == ThemeMode.LIGHT) {
+            footerText.append("Light Theme · ");
+        } else if (theme.isMonetActive) {
+            footerText.append("Monet Dynamic Theme · ");
+        }
+        String modelLbl = !TextUtils.isEmpty(bundle.modelLabel) ? bundle.modelLabel : weatherModel.displayName;
+        footerText.append("Open-Meteo (").append(modelLbl).append(") · CAMS · GeoNames & OSM");
+        TextView footer = makeText(footerText.toString(), 11.5f, theme.textSecondary, false);
         footer.setGravity(Gravity.CENTER);
         footer.setPadding(dp(8), dp(8), dp(8), dp(8));
         rootContent.addView(footer);
@@ -922,12 +1074,18 @@ public class MainActivity extends Activity {
         if (hp.precipProb >= 0) {
             String pStr = "Rain " + hp.precipProb + "%";
             if (!Double.isNaN(hp.precipitationMm) && hp.precipitationMm > 0.0) {
-                pStr += String.format(Locale.US, " (%.1f mm)", hp.precipitationMm);
+                pStr += " (" + WeatherModels.formatPrecip(hp.precipitationMm, precipUnit) + ")";
             }
             parts.add(pStr);
         }
         if (!Double.isNaN(hp.uvIndex)) {
             parts.add(String.format(Locale.US, "UV %.1f", hp.uvIndex));
+        }
+        if (!Double.isNaN(hp.temperatureC) && hp.temperatureC <= 8.0 && !Double.isNaN(hp.freezingLevelM)) {
+            String fl = visUnit == VisUnit.MI
+                    ? String.format(Locale.US, "Freeze %.0f ft", hp.freezingLevelM * 3.28084)
+                    : String.format(Locale.US, "Freeze %.0f m", hp.freezingLevelM);
+            parts.add(fl);
         }
         if (!parts.isEmpty()) {
             TextView sub = makeText(TextUtils.join("  ·  ", parts), 12f, theme.textSecondary, false);
@@ -939,15 +1097,17 @@ public class MainActivity extends Activity {
     private void populateForecastCard(LinearLayout forecastCard, WeatherBundle bundle) {
         forecastCard.removeAllViews();
 
+        int visibleCount = Math.min(showExtendedForecast ? 14 : 7, bundle.daily.size());
         double weekMin = Double.MAX_VALUE;
         double weekMax = -Double.MAX_VALUE;
-        for (DailyForecast df : bundle.daily) {
+        for (int i = 0; i < visibleCount; i++) {
+            DailyForecast df = bundle.daily.get(i);
             if (!Double.isNaN(df.minTempC)) weekMin = Math.min(weekMin, df.minTempC);
             if (!Double.isNaN(df.maxTempC)) weekMax = Math.max(weekMax, df.maxTempC);
         }
         double span = Math.max(1.0, weekMax - weekMin);
 
-        for (int i = 0; i < bundle.daily.size(); i++) {
+        for (int i = 0; i < visibleCount; i++) {
             final int dayIdx = i;
             DailyForecast df = bundle.daily.get(i);
 
@@ -959,7 +1119,7 @@ public class MainActivity extends Activity {
             TextView dayTv = makeText(i == 0 ? "Today" : formatDayName(df.dateIso), 14.5f, theme.textPrimary, i == 0);
             row.addView(dayTv, new LinearLayout.LayoutParams(dp(72), ViewGroup.LayoutParams.WRAP_CONTENT));
 
-            WeatherIconView icon = new WeatherIconView(this, df.weatherCode, true);
+            WeatherIconView icon = new WeatherIconView(this, df.weatherCode, true, theme.isLight, theme.cardBg);
             row.addView(icon, new LinearLayout.LayoutParams(dp(26), dp(26)));
 
             String probTxt = df.precipProbMax >= 10 ? df.precipProbMax + "%" : "";
@@ -973,7 +1133,7 @@ public class MainActivity extends Activity {
 
             float sFrac = Double.isNaN(df.minTempC) ? 0f : (float) ((df.minTempC - weekMin) / span);
             float eFrac = Double.isNaN(df.maxTempC) ? 1f : (float) ((df.maxTempC - weekMin) / span);
-            TempRangeBarView bar = new TempRangeBarView(this, sFrac, eFrac);
+            TempRangeBarView bar = new TempRangeBarView(this, sFrac, eFrac, theme.barTrack);
             LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(0, dp(6), 1f);
             barLp.setMarginStart(dp(10));
             barLp.setMarginEnd(dp(10));
@@ -1000,12 +1160,14 @@ public class MainActivity extends Activity {
                         + WeatherModels.weatherCodeLabel(df.weatherCode);
                 String rainStr = df.precipProbMax >= 0 ? " · Rain " + df.precipProbMax + "%" : "";
                 String rainSumStr = (!Double.isNaN(df.precipitationSumMm) && df.precipitationSumMm > 0.0)
-                        ? String.format(Locale.US, " (%.1f mm)", df.precipitationSumMm) : "";
+                        ? (" (" + WeatherModels.formatPrecip(df.precipitationSumMm, precipUnit) + ")") : "";
+                String snowStr = (!Double.isNaN(df.snowfallSumCm) && df.snowfallSumCm > 0.0)
+                        ? String.format(Locale.US, " · Snow %.1f cm", df.snowfallSumCm) : "";
                 String windStr = !Double.isNaN(df.windSpeedMaxKmh)
                         ? " · Wind " + WeatherModels.formatWind(df.windSpeedMaxKmh, windUnit) : "";
                 String uvStr = !Double.isNaN(df.uvIndexMax)
                         ? String.format(Locale.US, " · Max UV %.0f", df.uvIndexMax) : "";
-                detail.addView(makeText(cond + rainStr + rainSumStr + windStr + uvStr, 12.5f, theme.textPrimary, true));
+                detail.addView(makeText(cond + rainStr + rainSumStr + snowStr + windStr + uvStr, 12.5f, theme.textPrimary, true));
 
                 String daylight = formatDaylightDuration(df.sunriseIso, df.sunsetIso);
                 String sunHrs = (!Double.isNaN(df.sunshineDurationSec) && df.sunshineDurationSec >= 0)
@@ -1026,6 +1188,21 @@ public class MainActivity extends Activity {
                 forecastCard.addView(detail, dlp);
             }
         }
+
+        if (bundle.daily.size() > 7) {
+            TextView toggleMore = makeText(
+                    showExtendedForecast ? "Show 7-day forecast ▲" : "Show " + bundle.daily.size() + "-day forecast ▼",
+                    12.5f, theme.accentText, true
+            );
+            toggleMore.setGravity(Gravity.CENTER);
+            toggleMore.setPadding(dp(8), dp(10), dp(8), dp(4));
+            toggleMore.setOnClickListener(v -> {
+                showExtendedForecast = !showExtendedForecast;
+                expandedForecastDay = -1;
+                renderWeather(bundle);
+            });
+            forecastCard.addView(toggleMore);
+        }
     }
 
     private void addMetricRow(
@@ -1035,7 +1212,7 @@ public class MainActivity extends Activity {
     ) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(0, dp(4), 0, dp(6));
+        row.setPadding(0, dp(2), 0, dp(6));
 
         row.addView(makeMetricTile(label1, val1, sub1, null), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         row.addView(makeSpacer(dp(10)));
@@ -1209,9 +1386,9 @@ public class MainActivity extends Activity {
     private void showOptionsDialog() {
         List<String> labels = new ArrayList<>();
         labels.add("Use current location");
-        labels.add("Temperature: " + (useFahrenheit ? "Fahrenheit (°F)" : "Celsius (°C)"));
-        labels.add("Wind speed unit: " + windUnit.label);
-        labels.add("Time format: " + (use12Hour ? "12-hour (AM/PM)" : "24-hour"));
+        labels.add("Theme: " + themeMode.label);
+        labels.add("Forecast model: " + weatherModel.displayName);
+        labels.add("Units & time format");
         if (currentBundle != null) {
             labels.add("Share weather summary");
         }
@@ -1219,6 +1396,7 @@ public class MainActivity extends Activity {
         if (!recents.isEmpty()) {
             labels.add("Manage saved places (" + recents.size() + ")");
         }
+        labels.add("About & cache");
 
         CharSequence[] items = labels.toArray(new CharSequence[0]);
         new AlertDialog.Builder(this)
@@ -1227,23 +1405,139 @@ public class MainActivity extends Activity {
                     String choice = labels.get(which);
                     if (choice.startsWith("Use current")) {
                         requestLocationOrPrompt();
-                    } else if (choice.startsWith("Temperature:")) {
-                        toggleUnits();
-                    } else if (choice.startsWith("Wind speed")) {
-                        showWindUnitPicker();
-                    } else if (choice.startsWith("Time format:")) {
-                        use12Hour = !use12Hour;
-                        repository.setUse12Hour(use12Hour);
-                        WeatherWidgetProvider.updateAllWidgets(this);
-                        if (currentBundle != null) renderWeather(currentBundle);
+                    } else if (choice.startsWith("Theme:")) {
+                        showThemePicker();
+                    } else if (choice.startsWith("Forecast model:")) {
+                        showModelPicker();
+                    } else if (choice.startsWith("Units & time")) {
+                        showUnitsDialog();
                     } else if (choice.startsWith("Share weather")) {
                         shareWeatherSummary();
                     } else if (choice.startsWith("Manage saved")) {
                         showManagePlacesDialog();
+                    } else if (choice.startsWith("About")) {
+                        showAboutCacheDialog();
                     }
                 })
                 .setNegativeButton("Close", null)
                 .show();
+    }
+
+    private void showThemePicker() {
+        final ThemeMode[] modes = ThemeMode.values();
+        CharSequence[] labels = new CharSequence[modes.length];
+        int checked = 0;
+        for (int i = 0; i < modes.length; i++) {
+            labels[i] = modes[i].label;
+            if (modes[i] == themeMode) checked = i;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("App theme")
+                .setSingleChoiceItems(labels, checked, (d, which) -> {
+                    themeMode = modes[which];
+                    repository.setThemeMode(themeMode);
+                    theme = MonetTheme.resolve(this, themeMode);
+                    applyThemeShell();
+                    WeatherWidgetProvider.updateAllWidgets(this);
+                    d.dismiss();
+                    if (currentBundle != null) {
+                        renderWeather(currentBundle);
+                    } else {
+                        renderEmptyWelcome();
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showModelPicker() {
+        final WeatherModel[] models = WeatherModel.values();
+        CharSequence[] labels = new CharSequence[models.length];
+        int checked = 0;
+        for (int i = 0; i < models.length; i++) {
+            labels[i] = models[i].displayName;
+            if (models[i] == weatherModel) checked = i;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Weather forecast model")
+                .setSingleChoiceItems(labels, checked, (d, which) -> {
+                    weatherModel = models[which];
+                    repository.setWeatherModel(weatherModel);
+                    d.dismiss();
+                    if (activePlace != null) {
+                        fetchWeatherAsync(activePlace, false);
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showUnitsDialog() {
+        String[] items = new String[]{
+                "Temperature: " + (useFahrenheit ? "Fahrenheit (°F)" : "Celsius (°C)"),
+                "Wind speed: " + windUnit.label,
+                "Precipitation: " + precipUnit.label,
+                "Visibility: " + visUnit.label,
+                "Pressure: " + pressUnit.label,
+                "Time format: " + (use12Hour ? "12-hour (AM/PM)" : "24-hour"),
+                "Preset: All Metric (°C, km/h, mm, km, hPa)",
+                "Preset: All Imperial (°F, mph, in, mi, inHg)"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("Units & time format")
+                .setItems(items, (d, which) -> {
+                    switch (which) {
+                        case 0:
+                            toggleUnits();
+                            break;
+                        case 1:
+                            showWindUnitPicker();
+                            break;
+                        case 2:
+                            precipUnit = (precipUnit == PrecipUnit.MM) ? PrecipUnit.IN : PrecipUnit.MM;
+                            repository.setPrecipUnit(precipUnit);
+                            if (currentBundle != null) renderWeather(currentBundle);
+                            break;
+                        case 3:
+                            visUnit = (visUnit == VisUnit.KM) ? VisUnit.MI : VisUnit.KM;
+                            repository.setVisUnit(visUnit);
+                            if (currentBundle != null) renderWeather(currentBundle);
+                            break;
+                        case 4:
+                            showPressUnitPicker();
+                            break;
+                        case 5:
+                            use12Hour = !use12Hour;
+                            repository.setUse12Hour(use12Hour);
+                            WeatherWidgetProvider.updateAllWidgets(this);
+                            if (currentBundle != null) renderWeather(currentBundle);
+                            break;
+                        case 6:
+                            applyUnitPreset(false);
+                            break;
+                        case 7:
+                            applyUnitPreset(true);
+                            break;
+                    }
+                })
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private void applyUnitPreset(boolean imperial) {
+        useFahrenheit = imperial;
+        windUnit = imperial ? WindUnit.MPH : WindUnit.KMH;
+        precipUnit = imperial ? PrecipUnit.IN : PrecipUnit.MM;
+        visUnit = imperial ? VisUnit.MI : VisUnit.KM;
+        pressUnit = imperial ? PressUnit.INHG : PressUnit.HPA;
+        repository.setUseFahrenheit(useFahrenheit);
+        repository.setWindUnit(windUnit);
+        repository.setPrecipUnit(precipUnit);
+        repository.setVisUnit(visUnit);
+        repository.setPressUnit(pressUnit);
+        unitButton.setText(useFahrenheit ? "°F" : "°C");
+        WeatherWidgetProvider.updateAllWidgets(this);
+        if (currentBundle != null) renderWeather(currentBundle);
     }
 
     private void showWindUnitPicker() {
@@ -1264,6 +1558,69 @@ public class MainActivity extends Activity {
                 })
                 .setNegativeButton("Cancel", null)
                 .show();
+    }
+
+    private void showPressUnitPicker() {
+        final PressUnit[] units = PressUnit.values();
+        CharSequence[] labels = new CharSequence[units.length];
+        int checked = 0;
+        for (int i = 0; i < units.length; i++) {
+            labels[i] = units[i].label;
+            if (units[i] == pressUnit) checked = i;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Pressure unit")
+                .setSingleChoiceItems(labels, checked, (d, which) -> {
+                    pressUnit = units[which];
+                    repository.setPressUnit(pressUnit);
+                    d.dismiss();
+                    if (currentBundle != null) renderWeather(currentBundle);
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showAboutCacheDialog() {
+        int savedCount = repository.getRecentPlaces().size();
+        StringBuilder sb = new StringBuilder();
+        sb.append("Sky Index v1.6\n");
+        sb.append("Zero-dependency open-source weather app.\n\n");
+        sb.append("Theme: ").append(themeMode.label).append("\n");
+        sb.append("Model: ").append(weatherModel.displayName).append("\n");
+        sb.append("Saved places: ").append(savedCount).append("\n");
+        if (currentBundle != null && currentBundle.fetchedAtMillis > 0L) {
+            String fetched = new SimpleDateFormat("EEE, MMM d · HH:mm", Locale.ENGLISH)
+                    .format(new Date(currentBundle.fetchedAtMillis));
+            sb.append("Last fetch: ").append(fetched).append("\n");
+        }
+        sb.append("\nData: Open-Meteo Forecast, CAMS Air Quality, GeoNames & OpenStreetMap (Photon).");
+
+        new AlertDialog.Builder(this)
+                .setTitle("About & cache")
+                .setMessage(sb.toString())
+                .setNeutralButton("Clear cache", (d, w) -> {
+                    repository.clearWeatherCache();
+                    Toast.makeText(this, "Weather cache cleared", Toast.LENGTH_SHORT).show();
+                    if (activePlace != null) {
+                        fetchWeatherAsync(activePlace, false);
+                    }
+                })
+                .setPositiveButton("OK", null)
+                .show();
+    }
+
+    private void cycleSavedPlace(List<PlaceLocation> recents, PlaceLocation current, int direction) {
+        if (recents == null || recents.size() <= 1 || current == null) return;
+        int curIdx = -1;
+        for (int i = 0; i < recents.size(); i++) {
+            if (WeatherRepository.isSamePlace(recents.get(i), current)) {
+                curIdx = i;
+                break;
+            }
+        }
+        if (curIdx < 0) curIdx = 0;
+        int nextIdx = (curIdx + direction + recents.size()) % recents.size();
+        switchToPlace(recents.get(nextIdx));
     }
 
     private void showManagePlacesDialog() {
@@ -1907,5 +2264,84 @@ public class MainActivity extends Activity {
 
     private int dp(int v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    private interface OnHeroSwipeListener {
+        void onSwipe(int direction);
+    }
+
+    private static final class SwipeHeroFrame extends FrameLayout {
+        private final OnHeroSwipeListener listener;
+        private final int touchSlop;
+        private final float swipeThresholdPx;
+        private float downX;
+        private float downY;
+        private boolean draggingHorizontal;
+
+        SwipeHeroFrame(Context context, OnHeroSwipeListener listener) {
+            super(context);
+            this.listener = listener;
+            this.touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
+            this.swipeThresholdPx = 48f * context.getResources().getDisplayMetrics().density;
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent ev) {
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downX = ev.getX();
+                    downY = ev.getY();
+                    draggingHorizontal = false;
+                    break;
+                case MotionEvent.ACTION_MOVE: {
+                    float dx = ev.getX() - downX;
+                    float dy = ev.getY() - downY;
+                    if (Math.abs(dx) > touchSlop && Math.abs(dx) > Math.abs(dy) * 1.4f) {
+                        draggingHorizontal = true;
+                        if (getParent() != null) {
+                            getParent().requestDisallowInterceptTouchEvent(true);
+                        }
+                        return true;
+                    }
+                    break;
+                }
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    draggingHorizontal = false;
+                    break;
+            }
+            return false;
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent ev) {
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downX = ev.getX();
+                    downY = ev.getY();
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    return draggingHorizontal;
+                case MotionEvent.ACTION_UP:
+                    if (draggingHorizontal && listener != null) {
+                        float dx = ev.getX() - downX;
+                        if (Math.abs(dx) >= swipeThresholdPx) {
+                            listener.onSwipe(dx < 0 ? 1 : -1);
+                        }
+                    }
+                    draggingHorizontal = false;
+                    if (getParent() != null) {
+                        getParent().requestDisallowInterceptTouchEvent(false);
+                    }
+                    return true;
+                case MotionEvent.ACTION_CANCEL:
+                    draggingHorizontal = false;
+                    if (getParent() != null) {
+                        getParent().requestDisallowInterceptTouchEvent(false);
+                    }
+                    return true;
+            }
+            return super.onTouchEvent(ev);
+        }
     }
 }

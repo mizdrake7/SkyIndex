@@ -18,10 +18,14 @@ public final class TempRangeBarView extends View {
     private final Paint barPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     public TempRangeBarView(Context context, float startFrac, float endFrac) {
+        this(context, startFrac, endFrac, 0x28FFFFFF);
+    }
+
+    public TempRangeBarView(Context context, float startFrac, float endFrac, int trackColor) {
         super(context);
         this.startFrac = Math.max(0f, Math.min(1f, startFrac));
         this.endFrac = Math.max(this.startFrac + 0.08f, Math.min(1f, endFrac));
-        trackPaint.setColor(0x28FFFFFF);
+        trackPaint.setColor(trackColor);
         trackPaint.setStyle(Paint.Style.FILL);
         barPaint.setStyle(Paint.Style.FILL);
     }

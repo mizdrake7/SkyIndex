@@ -23,6 +23,10 @@ public final class SunArcView extends View {
     private final Path progressPath = new Path();
 
     public SunArcView(Context context, float progress, boolean isDay) {
+        this(context, progress, isDay, false);
+    }
+
+    public SunArcView(Context context, float progress, boolean isDay, boolean isLight) {
         super(context);
         this.progress = Math.max(0f, Math.min(1f, progress));
         this.isDay = isDay;
@@ -30,23 +34,23 @@ public final class SunArcView extends View {
         float d = context.getResources().getDisplayMetrics().density;
         trackPaint.setStyle(Paint.Style.STROKE);
         trackPaint.setStrokeWidth(2.2f * d);
-        trackPaint.setColor(0x44FFFFFF);
+        trackPaint.setColor(isLight ? 0x380F172A : 0x44FFFFFF);
         trackPaint.setPathEffect(new DashPathEffect(new float[]{6f * d, 5f * d}, 0f));
 
         arcPaint.setStyle(Paint.Style.STROKE);
         arcPaint.setStrokeWidth(3f * d);
         arcPaint.setStrokeCap(Paint.Cap.ROUND);
-        arcPaint.setColor(0xFFFFCA28);
+        arcPaint.setColor(isLight ? 0xFFF59E0B : 0xFFFFCA28);
 
         horizonPaint.setStyle(Paint.Style.STROKE);
         horizonPaint.setStrokeWidth(1.2f * d);
-        horizonPaint.setColor(0x33FFFFFF);
+        horizonPaint.setColor(isLight ? 0x260F172A : 0x33FFFFFF);
 
         sunGlowPaint.setStyle(Paint.Style.FILL);
-        sunGlowPaint.setColor(0x55FFD54F);
+        sunGlowPaint.setColor(isLight ? 0x44F59E0B : 0x55FFD54F);
 
         sunCorePaint.setStyle(Paint.Style.FILL);
-        sunCorePaint.setColor(isDay ? 0xFFFFE082 : 0xFF90A4AE);
+        sunCorePaint.setColor(isDay ? (isLight ? 0xFFF59E0B : 0xFFFFE082) : (isLight ? 0xFF64748B : 0xFF90A4AE));
     }
 
     @Override
@@ -58,10 +62,10 @@ public final class SunArcView extends View {
         float d = getResources().getDisplayMetrics().density;
         float padX = w * 0.06f;
         float baseY = h - 6f * d;
-        float peakY = 8f * d;
+        float peakY = 7f * d;
         if (baseY <= peakY + 4f * d) {
             baseY = h * 0.84f;
-            peakY = h * 0.16f;
+            peakY = h * 0.14f;
         }
         float spanW = w - padX * 2f;
 
@@ -90,7 +94,7 @@ public final class SunArcView extends View {
         float sx = padX + progress * spanW;
         float sy = baseY - (4f * progress * (1f - progress)) * (baseY - peakY);
         if (isDay) {
-            canvas.drawCircle(sx, sy, 8f * d, sunGlowPaint);
+            canvas.drawCircle(sx, sy, 7f * d, sunGlowPaint);
         }
         canvas.drawCircle(sx, sy, 4.2f * d, sunCorePaint);
     }
