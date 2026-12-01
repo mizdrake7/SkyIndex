@@ -1,9 +1,11 @@
 package com.skyindex.weather.ui;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.os.Build;
 import android.view.Choreographer;
 import android.view.View;
 
@@ -18,12 +20,17 @@ public final class AnimatedWeatherEmblemView extends View implements Choreograph
     private WeatherScene scene = WeatherScene.BRIGHT_SUNLIGHT;
     private boolean isDay = true;
     private boolean running = false;
+    private boolean viewportVisible = true;
     private long lastNanos = 0L;
     private float elapsed = 0f;
 
     private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path boltPath = new Path();
+    private final Path moonCrescentPath = new Path();
+    private final Path moonCutPath = new Path();
+    private float cachedMoonW = -1f;
+    private float cachedMoonH = -1f;
 
     public AnimatedWeatherEmblemView(Context context) {
         super(context);
@@ -33,13 +40,28 @@ public final class AnimatedWeatherEmblemView extends View implements Choreograph
     }
 
     public void setScene(WeatherScene scene, boolean isDay) {
-        this.scene = scene != null ? scene : WeatherScene.BRIGHT_SUNLIGHT;
+        WeatherScene resolved = scene != null ? scene : WeatherScene.BRIGHT_SUNLIGHT;
+        if (this.scene == resolved && this.isDay == isDay) return;
+        this.scene = resolved;
         this.isDay = isDay;
         invalidate();
     }
 
+    public void setViewportVisible(boolean visible) {
+        if (this.viewportVisible == visible) return;
+        this.viewportVisible = visible;
+        if (visible) {
+            resumeAnimation();
+        } else {
+            pauseAnimation();
+        }
+    }
+
     public void resumeAnimation() {
-        if (!running && isAttachedToWindow() && getVisibility() == VISIBLE) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !ValueAnimator.areAnimatorsEnabled()) {
+            return;
+        }
+        if (!running && viewportVisible && isAttachedToWindow() && getVisibility() == VISIBLE) {
             running = true;
             lastNanos = 0L;
             Choreographer.getInstance().postFrameCallback(this);
@@ -63,6 +85,16 @@ public final class AnimatedWeatherEmblemView extends View implements Choreograph
     protected void onDetachedFromWindow() {
         pauseAnimation();
         super.onDetachedFromWindow();
+    }
+
+    @Override
+    protected void onVisibilityChanged(View changedView, int visibility) {
+        super.onVisibilityChanged(changedView, visibility);
+        if (visibility == VISIBLE) {
+            resumeAnimation();
+        } else {
+            pauseAnimation();
+        }
     }
 
     @Override
@@ -95,11 +127,22 @@ public final class AnimatedWeatherEmblemView extends View implements Choreograph
                 drawSun(canvas, cx, cy, u, 0xFFFF9100, true);
                 break;
             case CLEAR_NIGHT: {
+                if (cachedMoonW != w || cachedMoonH != h) {
+                    cachedMoonW = w;
+                    cachedMoonH = h;
+                    moonCrescentPath.reset();
+                    moonCutPath.reset();
+                    moonCrescentPath.addCircle(cx, cy, 11f * u, Path.Direction.CW);
+                    moonCutPath.addCircle(cx + 5f * u, cy - 3f * u, 9.5f * u, Path.Direction.CW);
+                    moonCrescentPath.op(moonCutPath, Path.Op.DIFFERENCE);
+                }
                 float bob = (float) Math.sin(elapsed * 1.6f) * 1.5f * u;
                 fillPaint.setColor(0xFFE3EEFF);
-                canvas.drawCircle(cx, cy + bob, 11f * u, fillPaint);
-                fillPaint.setColor(0xFF13264D);
-                canvas.drawCircle(cx + 5f * u, cy - 3f * u + bob, 9.5f * u, fillPaint);
+                fillPaint.setAlpha(255);
+                int saveMoon = canvas.save();
+                canvas.translate(0f, bob);
+                canvas.drawPath(moonCrescentPath, fillPaint);
+                canvas.restoreToCount(saveMoon);
                 // Twinkling stars
                 float a1 = 0.4f + 0.6f * (float) Math.abs(Math.sin(elapsed * 2.2f));
                 fillPaint.setColor(0xFFFFFFFF);

@@ -13,11 +13,14 @@ public final class WeatherIconView extends View {
 
     private int weatherCode;
     private boolean isDay;
-    private int cutoutBgColor = 0xFF1A2436;
     private boolean isLight = false;
     private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path boltPath = new Path();
+    private final Path crescentPath = new Path();
+    private final Path cutPath = new Path();
+    private float cachedMoonW = -1f;
+    private float cachedMoonH = -1f;
 
     public WeatherIconView(Context context, int weatherCode, boolean isDay) {
         this(context, weatherCode, isDay, false, 0xFF1A2436);
@@ -28,7 +31,6 @@ public final class WeatherIconView extends View {
         this.weatherCode = weatherCode;
         this.isDay = isDay;
         this.isLight = isLight;
-        this.cutoutBgColor = cutoutBgColor;
         fillPaint.setStyle(Paint.Style.FILL);
         strokePaint.setStyle(Paint.Style.STROKE);
         strokePaint.setStrokeCap(Paint.Cap.ROUND);
@@ -68,10 +70,17 @@ public final class WeatherIconView extends View {
                     );
                 }
             } else {
+                if (cachedMoonW != w || cachedMoonH != h) {
+                    cachedMoonW = w;
+                    cachedMoonH = h;
+                    crescentPath.reset();
+                    cutPath.reset();
+                    crescentPath.addCircle(cx, cy, 6.2f * u, Path.Direction.CW);
+                    cutPath.addCircle(cx + 2.8f * u, cy - 1.8f * u, 5.4f * u, Path.Direction.CW);
+                    crescentPath.op(cutPath, Path.Op.DIFFERENCE);
+                }
                 fillPaint.setColor(isLight ? 0xFF475569 : 0xFFCFDFFF);
-                canvas.drawCircle(cx, cy, 6.2f * u, fillPaint);
-                fillPaint.setColor(cutoutBgColor);
-                canvas.drawCircle(cx + 2.8f * u, cy - 1.8f * u, 5.4f * u, fillPaint);
+                canvas.drawPath(crescentPath, fillPaint);
             }
             return;
         }

@@ -1,5 +1,6 @@
 package com.skyindex.weather.ui;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
@@ -8,6 +9,7 @@ import android.graphics.Path;
 import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
+import android.os.Build;
 import android.view.Choreographer;
 import android.view.View;
 
@@ -34,10 +36,35 @@ public final class AnimatedWeatherHeroView extends View implements Choreographer
     private static final int RIPPLE_COUNT = 14;
     private static final int CLOUD_COUNT = 6;
 
+    private static final float[] SKY_POSITIONS = {0f, 0.52f, 1f};
+    private static final float[] GLOW_POSITIONS = {0f, 0.32f, 1f};
+    private static final int[] SCRIM_COLORS = {0x00000000, 0x38050A14, 0x7A050A14};
+    private static final float[] SCRIM_POSITIONS = {0f, 0.58f, 1f};
+    private static final int[] SKY_SUNLIGHT = {0xFF0E6CE8, 0xFF2FA3F7, 0xFF69C8FF};
+    private static final int[] SKY_HEAT = {0xFFB83214, 0xFFE8641C, 0xFFF5A132};
+    private static final int[] SKY_RAIN_DAY = {0xFF1F344D, 0xFF324F6E, 0xFF47698A};
+    private static final int[] SKY_RAIN_NIGHT = {0xFF0E1B2B, 0xFF182C44, 0xFF233D5A};
+    private static final int[] SKY_STORM = {0xFF121829, 0xFF232C47, 0xFF333F5E};
+    private static final int[] SKY_SNOW_DAY = {0xFF4E6B8A, 0xFF7090B0, 0xFF97B4CF};
+    private static final int[] SKY_SNOW_NIGHT = {0xFF1A283D, 0xFF283C59, 0xFF3B5578};
+    private static final int[] SKY_FOG_DAY = {0xFF5A6D7E, 0xFF7B8E9E, 0xFF9CAEBD};
+    private static final int[] SKY_FOG_NIGHT = {0xFF25323F, 0xFF384959, 0xFF4C6073};
+    private static final int[] SKY_HAZE_DAY = {0xFF8A7556, 0xFFA9926E, 0xFFC2AC89};
+    private static final int[] SKY_HAZE_NIGHT = {0xFF3F362B, 0xFF564B3C, 0xFF6D604E};
+    private static final int[] SKY_NIGHT = {0xFF09132B, 0xFF12244A, 0xFF1E3A6E};
+    private static final int[] SKY_CLOUDY_DAY = {0xFF355D8A, 0xFF5680AD, 0xFF7BA2C9};
+    private static final int[] SKY_CLOUDY_NIGHT = {0xFF152338, 0xFF223654, 0xFF314B70};
+    private static final int[] GLOW_SUNLIGHT = {0xE6FFF7CC, 0x66FFE184, 0x00FFE184};
+    private static final int[] GLOW_HEAT = {0xF2FFF0B3, 0x8CFF9436, 0x00FF5722};
+    private static final int[] GLOW_HAZE = {0x80F5DFB0, 0x33D9BA82, 0x00D9BA82};
+    private static final int[] GLOW_NIGHT = {0x80DCEBFF, 0x268BB8FF, 0x008BB8FF};
+    private static final int[] GLOW_DEFAULT = {0x28FFFFFF, 0x10FFFFFF, 0x00FFFFFF};
+
     private WeatherScene scene = WeatherScene.BRIGHT_SUNLIGHT;
     private boolean isDay = true;
     private boolean isHeavy = false;
     private boolean running = false;
+    private boolean viewportVisible = true;
     private long lastFrameNanos = 0L;
     private float elapsedSec = 0f;
     private float lightningAlpha = 0f;
@@ -46,6 +73,8 @@ public final class AnimatedWeatherHeroView extends View implements Choreographer
     private float cornerRadiusPx;
     private final Path clipPath = new Path();
     private final RectF boundsRect = new RectF();
+    private final Path moonPath = new Path();
+    private final Path moonCutPath = new Path();
 
     // Reusable Paints (never allocated inside onDraw)
     private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -96,13 +125,18 @@ public final class AnimatedWeatherHeroView extends View implements Choreographer
     }
 
     public void setCornerRadiusDp(float dp) {
-        this.cornerRadiusPx = dp * density;
+        float px = dp * density;
+        if (Math.abs(this.cornerRadiusPx - px) < 0.5f) return;
+        this.cornerRadiusPx = px;
         rebuildClipAndShaders(getWidth(), getHeight());
         invalidate();
     }
 
     public void setWeatherScene(WeatherScene newScene, boolean isDay, boolean isHeavy) {
         if (newScene == null) newScene = WeatherScene.BRIGHT_SUNLIGHT;
+        if (this.scene == newScene && this.isDay == isDay && this.isHeavy == isHeavy && bgPaint.getShader() != null) {
+            return;
+        }
         this.scene = newScene;
         this.isDay = isDay;
         this.isHeavy = isHeavy;
@@ -112,12 +146,25 @@ public final class AnimatedWeatherHeroView extends View implements Choreographer
         invalidate();
     }
 
+    public void setViewportVisible(boolean visible) {
+        if (this.viewportVisible == visible) return;
+        this.viewportVisible = visible;
+        if (visible) {
+            resumeAnimation();
+        } else {
+            pauseAnimation();
+        }
+    }
+
     public WeatherScene getWeatherScene() {
         return scene;
     }
 
     public void resumeAnimation() {
-        if (!running && isAttachedToWindow() && getVisibility() == VISIBLE) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !ValueAnimator.areAnimatorsEnabled()) {
+            return;
+        }
+        if (!running && viewportVisible && isAttachedToWindow() && getVisibility() == VISIBLE) {
             running = true;
             lastFrameNanos = 0L;
             Choreographer.getInstance().postFrameCallback(this);
@@ -192,15 +239,15 @@ public final class AnimatedWeatherHeroView extends View implements Choreographer
         bgPaint.setShader(new LinearGradient(
                 0f, 0f, w * 0.25f, h,
                 colors,
-                new float[]{0f, 0.52f, 1f},
+                SKY_POSITIONS,
                 Shader.TileMode.CLAMP
         ));
 
         // Subtle legibility scrim at bottom-left where hero text lives
         scrimPaint.setShader(new LinearGradient(
                 0f, h * 0.35f, 0f, h,
-                new int[]{0x00000000, 0x38050A14, 0x7A050A14},
-                new float[]{0f, 0.58f, 1f},
+                SCRIM_COLORS,
+                SCRIM_POSITIONS,
                 Shader.TileMode.CLAMP
         ));
 
@@ -212,57 +259,53 @@ public final class AnimatedWeatherHeroView extends View implements Choreographer
         glowPaint.setShader(new RadialGradient(
                 gx, gy, gRad,
                 glowCols,
-                new float[]{0f, 0.32f, 1f},
+                GLOW_POSITIONS,
                 Shader.TileMode.CLAMP
         ));
+
+        moonPath.reset();
+        moonCutPath.reset();
+        moonPath.addCircle(gx, gy, 18f * density, Path.Direction.CW);
+        moonCutPath.addCircle(gx + 7f * density, gy - 4f * density, 16f * density, Path.Direction.CW);
+        moonPath.op(moonCutPath, Path.Op.DIFFERENCE);
     }
 
-    private int[] skyColorsForScene(WeatherScene s, boolean day) {
+    private static int[] skyColorsForScene(WeatherScene s, boolean day) {
         switch (s) {
             case BRIGHT_SUNLIGHT:
-                return new int[]{0xFF0E6CE8, 0xFF2FA3F7, 0xFF69C8FF};
+                return SKY_SUNLIGHT;
             case HEAT_WAVE:
-                return new int[]{0xFFB83214, 0xFFE8641C, 0xFFF5A132};
+                return SKY_HEAT;
             case RAIN:
-                return day
-                        ? new int[]{0xFF1F344D, 0xFF324F6E, 0xFF47698A}
-                        : new int[]{0xFF0E1B2B, 0xFF182C44, 0xFF233D5A};
+                return day ? SKY_RAIN_DAY : SKY_RAIN_NIGHT;
             case THUNDERSTORM:
-                return new int[]{0xFF121829, 0xFF232C47, 0xFF333F5E};
+                return SKY_STORM;
             case SNOW:
-                return day
-                        ? new int[]{0xFF4E6B8A, 0xFF7090B0, 0xFF97B4CF}
-                        : new int[]{0xFF1A283D, 0xFF283C59, 0xFF3B5578};
+                return day ? SKY_SNOW_DAY : SKY_SNOW_NIGHT;
             case FOG:
-                return day
-                        ? new int[]{0xFF5A6D7E, 0xFF7B8E9E, 0xFF9CAEBD}
-                        : new int[]{0xFF25323F, 0xFF384959, 0xFF4C6073};
+                return day ? SKY_FOG_DAY : SKY_FOG_NIGHT;
             case HAZE:
-                return day
-                        ? new int[]{0xFF8A7556, 0xFFA9926E, 0xFFC2AC89}
-                        : new int[]{0xFF3F362B, 0xFF564B3C, 0xFF6D604E};
+                return day ? SKY_HAZE_DAY : SKY_HAZE_NIGHT;
             case CLEAR_NIGHT:
-                return new int[]{0xFF09132B, 0xFF12244A, 0xFF1E3A6E};
+                return SKY_NIGHT;
             case CLOUDY:
             default:
-                return day
-                        ? new int[]{0xFF355D8A, 0xFF5680AD, 0xFF7BA2C9}
-                        : new int[]{0xFF152338, 0xFF223654, 0xFF314B70};
+                return day ? SKY_CLOUDY_DAY : SKY_CLOUDY_NIGHT;
         }
     }
 
-    private int[] glowColorsForScene(WeatherScene s) {
+    private static int[] glowColorsForScene(WeatherScene s) {
         switch (s) {
             case BRIGHT_SUNLIGHT:
-                return new int[]{0xE6FFF7CC, 0x66FFE184, 0x00FFE184};
+                return GLOW_SUNLIGHT;
             case HEAT_WAVE:
-                return new int[]{0xF2FFF0B3, 0x8CFF9436, 0x00FF5722};
+                return GLOW_HEAT;
             case HAZE:
-                return new int[]{0x80F5DFB0, 0x33D9BA82, 0x00D9BA82};
+                return GLOW_HAZE;
             case CLEAR_NIGHT:
-                return new int[]{0x80DCEBFF, 0x268BB8FF, 0x008BB8FF};
+                return GLOW_NIGHT;
             default:
-                return new int[]{0x28FFFFFF, 0x10FFFFFF, 0x00FFFFFF};
+                return GLOW_DEFAULT;
         }
     }
 
@@ -652,14 +695,9 @@ public final class AnimatedWeatherHeroView extends View implements Choreographer
         canvas.drawRect(0f, 0f, w, h, glowPaint);
 
         // Crescent moon
-        float mx = w * 0.82f;
-        float my = h * 0.22f;
         particlePaint.setColor(0xFFF0F6FF);
         particlePaint.setAlpha(235);
-        canvas.drawCircle(mx, my, 18f * density, particlePaint);
-        particlePaint.setColor(0xFF0E1D3D);
-        particlePaint.setAlpha(255);
-        canvas.drawCircle(mx + 7f * density, my - 4f * density, 16f * density, particlePaint);
+        canvas.drawPath(moonPath, particlePaint);
 
         // Twinkling starfield
         for (int i = 0; i < 42; i++) {

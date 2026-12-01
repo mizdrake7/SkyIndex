@@ -1,7 +1,6 @@
 package com.skyindex.weather.model;
 
 import java.text.SimpleDateFormat;
-import java.util.Calendar;
 import java.util.Date;
 import java.util.Locale;
 import java.util.TimeZone;
@@ -157,15 +156,19 @@ public final class AstronomyCalculator {
         }
     }
 
+    private static final int[] CUM_DAYS = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
+
     private static int parseDayOfYear(String iso) {
         if (iso == null || iso.length() < 10) return -1;
         try {
-            SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
-            Date d = sdf.parse(iso.substring(0, 10));
-            if (d == null) return -1;
-            Calendar cal = Calendar.getInstance(Locale.US);
-            cal.setTime(d);
-            return cal.get(Calendar.DAY_OF_YEAR);
+            int year = Integer.parseInt(iso.substring(0, 4));
+            int month = Integer.parseInt(iso.substring(5, 7));
+            int day = Integer.parseInt(iso.substring(8, 10));
+            if (month < 1 || month > 12 || day < 1 || day > 31) return -1;
+            boolean leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+            int doy = CUM_DAYS[month - 1] + day;
+            if (leap && month > 2) doy++;
+            return doy;
         } catch (Exception e) {
             return -1;
         }

@@ -281,7 +281,11 @@ public final class PullToRefreshLayout extends FrameLayout {
         int pointerId = ev.getPointerId(pointerIndex);
         if (pointerId == activePointerId) {
             int newPointerIndex = pointerIndex == 0 ? 1 : 0;
-            activePointerId = ev.getPointerId(newPointerIndex);
+            if (newPointerIndex < ev.getPointerCount()) {
+                activePointerId = ev.getPointerId(newPointerIndex);
+            } else {
+                activePointerId = INVALID_POINTER;
+            }
         }
     }
 

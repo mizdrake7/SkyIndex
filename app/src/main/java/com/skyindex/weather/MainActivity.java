@@ -43,6 +43,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.skyindex.weather.data.WeatherRepository;
+import com.skyindex.weather.data.WeatherRepository.PlaceSummary;
 import com.skyindex.weather.model.AstronomyCalculator;
 import com.skyindex.weather.model.AstronomyCalculator.SolarDetails;
 import com.skyindex.weather.model.WeatherModels;
@@ -117,6 +118,7 @@ public class MainActivity extends Activity {
 
     private AnimatedWeatherHeroView heroAnimView;
     private AnimatedWeatherEmblemView heroEmblemView;
+    private FrameLayout heroContainerRef;
     private WeatherBundle currentBundle;
     private PlaceLocation activePlace;
     private boolean useFahrenheit = false;
@@ -132,7 +134,14 @@ public class MainActivity extends Activity {
     private int previewSceneIndex = -1;
     private int expandedForecastDay = -1;
     private int selectedHourIndex = -1;
-    private int activeFetchToken = 0;
+    private volatile int activeFetchToken = 0;
+
+    private final SimpleDateFormat fmtIsoDate = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+    private final SimpleDateFormat fmtIsoDateTime = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.US);
+    private final SimpleDateFormat fmtDayName = new SimpleDateFormat("EEE, d", Locale.ENGLISH);
+    private final SimpleDateFormat fmtFullDate = new SimpleDateFormat("EEE, MMM d", Locale.ENGLISH);
+    private final SimpleDateFormat fmtMeta24 = new SimpleDateFormat("EEE, MMM d · HH:mm", Locale.ENGLISH);
+    private final SimpleDateFormat fmtMeta12 = new SimpleDateFormat("EEE, MMM d · h:mm a", Locale.ENGLISH);
 
     private CancellationSignal locationCancelSignal;
     private LocationListener legacyLocationListener;
@@ -320,6 +329,8 @@ public class MainActivity extends Activity {
         scrollView = new ScrollView(this);
         scrollView.setFillViewport(true);
         scrollView.setVerticalScrollBarEnabled(false);
+        scrollView.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) ->
+                updateHeroViewportAnimation());
 
         rootContent = new LinearLayout(this);
         rootContent.setOrientation(LinearLayout.VERTICAL);
@@ -410,6 +421,7 @@ public class MainActivity extends Activity {
         if (bundle == null || bundle.location == null) return;
         if (heroAnimView != null) heroAnimView.pauseAnimation();
         if (heroEmblemView != null) heroEmblemView.pauseAnimation();
+        heroContainerRef = null;
         rootContent.removeAllViews();
 
         CurrentWeather cw = bundle.current;
@@ -426,11 +438,14 @@ public class MainActivity extends Activity {
             for (int i = 0; i < recents.size(); i++) {
                 PlaceLocation p = recents.get(i);
                 boolean selected = WeatherRepository.isSamePlace(p, bundle.location);
-                WeatherBundle pc = selected ? bundle : repository.loadCachedWeatherForPlace(p);
-                String chipLabel = p.name;
-                if (pc != null && !Double.isNaN(pc.current.temperatureC)) {
-                    chipLabel = p.name + "  " + formatTemp(pc.current.temperatureC);
+                double chipTempC = selected ? bundle.current.temperatureC : Double.NaN;
+                if (!selected) {
+                    PlaceSummary summary = repository.loadCachedSummaryForPlace(p);
+                    if (summary != null) chipTempC = summary.temperatureC;
                 }
+                String chipLabel = !Double.isNaN(chipTempC)
+                        ? p.name + "  " + formatTemp(chipTempC)
+                        : p.name;
                 TextView chip = makeChip(
                         chipLabel,
                         selected ? theme.accentBg : theme.cardBg,
@@ -559,9 +574,9 @@ public class MainActivity extends Activity {
 
         heroFrame.addView(heroOverlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        heroContainerRef = heroFrame;
         rootContent.addView(heroFrame);
-        heroAnimView.resumeAnimation();
-        heroEmblemView.resumeAnimation();
+        updateHeroViewportAnimation();
 
         // 2. WEATHER ADVISORIES & SMART INSIGHT BAR
         List<Advisory> advisories = WeatherModels.buildAdvisories(bundle, windUnit);
@@ -1383,6 +1398,7 @@ public class MainActivity extends Activity {
         final int token = ++activeFetchToken;
 
         executor.execute(() -> {
+            if (isFinishing() || isDestroyed() || token != activeFetchToken) return;
             try {
                 WeatherBundle fresh = repository.fetchWeather(place);
                 mainHandler.post(() -> {
@@ -1427,7 +1443,7 @@ public class MainActivity extends Activity {
         labels.add("About & cache");
 
         CharSequence[] items = labels.toArray(new CharSequence[0]);
-        new AlertDialog.Builder(this)
+        newDialogBuilder()
                 .setTitle("Sky Index")
                 .setItems(items, (dialog, which) -> {
                     String choice = labels.get(which);
@@ -1459,7 +1475,7 @@ public class MainActivity extends Activity {
             labels[i] = modes[i].label;
             if (modes[i] == themeMode) checked = i;
         }
-        new AlertDialog.Builder(this)
+        newDialogBuilder()
                 .setTitle("App theme")
                 .setSingleChoiceItems(labels, checked, (d, which) -> {
                     themeMode = modes[which];
@@ -1486,7 +1502,7 @@ public class MainActivity extends Activity {
             labels[i] = models[i].displayName;
             if (models[i] == weatherModel) checked = i;
         }
-        new AlertDialog.Builder(this)
+        newDialogBuilder()
                 .setTitle("Weather forecast model")
                 .setSingleChoiceItems(labels, checked, (d, which) -> {
                     weatherModel = models[which];
@@ -1511,7 +1527,7 @@ public class MainActivity extends Activity {
                 "Preset: All Metric (°C, km/h, mm, km, hPa)",
                 "Preset: All Imperial (°F, mph, in, mi, inHg)"
         };
-        new AlertDialog.Builder(this)
+        newDialogBuilder()
                 .setTitle("Units & time format")
                 .setItems(items, (d, which) -> {
                     switch (which) {
@@ -1576,7 +1592,7 @@ public class MainActivity extends Activity {
             labels[i] = units[i].label;
             if (units[i] == windUnit) checked = i;
         }
-        new AlertDialog.Builder(this)
+        newDialogBuilder()
                 .setTitle("Wind speed unit")
                 .setSingleChoiceItems(labels, checked, (d, which) -> {
                     windUnit = units[which];
@@ -1596,7 +1612,7 @@ public class MainActivity extends Activity {
             labels[i] = units[i].label;
             if (units[i] == pressUnit) checked = i;
         }
-        new AlertDialog.Builder(this)
+        newDialogBuilder()
                 .setTitle("Pressure unit")
                 .setSingleChoiceItems(labels, checked, (d, which) -> {
                     pressUnit = units[which];
@@ -1617,13 +1633,12 @@ public class MainActivity extends Activity {
         sb.append("Model: ").append(weatherModel.displayName).append("\n");
         sb.append("Saved places: ").append(savedCount).append("\n");
         if (currentBundle != null && currentBundle.fetchedAtMillis > 0L) {
-            String fetched = new SimpleDateFormat("EEE, MMM d · HH:mm", Locale.ENGLISH)
-                    .format(new Date(currentBundle.fetchedAtMillis));
+            String fetched = fmtMeta24.format(new Date(currentBundle.fetchedAtMillis));
             sb.append("Last fetch: ").append(fetched).append("\n");
         }
         sb.append("\nData: Open-Meteo Forecast, CAMS Air Quality, GeoNames & OpenStreetMap (Photon).");
 
-        new AlertDialog.Builder(this)
+        newDialogBuilder()
                 .setTitle("About & cache")
                 .setMessage(sb.toString())
                 .setNeutralButton("Clear cache", (d, w) -> {
@@ -1661,16 +1676,16 @@ public class MainActivity extends Activity {
         for (int i = 0; i < recents.size(); i++) {
             PlaceLocation p = recents.get(i);
             String tag = (activePlace != null && WeatherRepository.isSamePlace(p, activePlace)) ? " (Active)" : "";
-            WeatherBundle cached = repository.loadCachedWeatherForPlace(p);
+            PlaceSummary cached = repository.loadCachedSummaryForPlace(p);
             String wx = "";
-            if (cached != null && !Double.isNaN(cached.current.temperatureC)) {
-                wx = " · " + formatTemp(cached.current.temperatureC)
-                        + " " + WeatherModels.weatherCodeLabel(cached.current.weatherCode);
+            if (cached != null && !Double.isNaN(cached.temperatureC)) {
+                wx = " · " + formatTemp(cached.temperatureC)
+                        + " " + WeatherModels.weatherCodeLabel(cached.weatherCode);
             }
             String base = TextUtils.isEmpty(p.subtitle) ? p.name : (p.name + ", " + p.subtitle);
             labels[i] = base + wx + tag;
         }
-        new AlertDialog.Builder(this)
+        newDialogBuilder()
                 .setTitle("Saved places (tap to switch)")
                 .setItems(labels, (d, which) -> switchToPlace(recents.get(which)))
                 .setNeutralButton("Remove inactive", (d, w) -> {
@@ -1730,12 +1745,14 @@ public class MainActivity extends Activity {
 
         TextView hint = makeText(
                 "Add a state to narrow your search. You can also enter latitude, longitude.",
-                13f, 0xFFB0BEC5, false
+                13f, theme.textSecondary, false
         );
         box.addView(hint);
 
         EditText input = new EditText(this);
         input.setHint("Village, town or neighborhood");
+        input.setTextColor(theme.textPrimary);
+        input.setHintTextColor(theme.textSecondary);
         input.setSingleLine(true);
         input.setInputType(InputType.TYPE_CLASS_TEXT);
         input.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
@@ -1747,7 +1764,7 @@ public class MainActivity extends Activity {
         ScrollView dialogScroll = new ScrollView(this);
         dialogScroll.addView(box);
 
-        AlertDialog dialog = new AlertDialog.Builder(this)
+        AlertDialog dialog = newDialogBuilder()
                 .setTitle("Find a place")
                 .setView(dialogScroll)
                 .setPositiveButton("Search", (d, w) -> handlePlaceQuery(input.getText().toString().trim()))
@@ -1766,16 +1783,16 @@ public class MainActivity extends Activity {
 
         List<PlaceLocation> recents = repository.getRecentPlaces();
         if (!recents.isEmpty()) {
-            TextView recLabel = makeText("Saved places", 12f, 0xFF9EB3C8, true);
+            TextView recLabel = makeText("Saved places", 12f, theme.textSecondary, true);
             recLabel.setPadding(0, dp(14), 0, dp(6));
             box.addView(recLabel);
             for (PlaceLocation p : recents) {
-                WeatherBundle cached = repository.loadCachedWeatherForPlace(p);
-                String wx = (cached != null && !Double.isNaN(cached.current.temperatureC))
-                        ? (" · " + formatTemp(cached.current.temperatureC))
+                PlaceSummary cached = repository.loadCachedSummaryForPlace(p);
+                String wx = (cached != null && !Double.isNaN(cached.temperatureC))
+                        ? (" · " + formatTemp(cached.temperatureC))
                         : "";
                 String label = (TextUtils.isEmpty(p.subtitle) ? p.name : (p.name + " · " + p.subtitle)) + wx;
-                TextView row = makeText(label, 13.5f, 0xFFE2ECF7, false);
+                TextView row = makeText(label, 13.5f, theme.textPrimary, false);
                 row.setPadding(dp(10), dp(8), dp(10), dp(8));
                 row.setMaxLines(1);
                 row.setEllipsize(TextUtils.TruncateAt.END);
@@ -1855,7 +1872,7 @@ public class MainActivity extends Activity {
                         PlaceLocation p = matches.get(i);
                         labels[i] = TextUtils.isEmpty(p.subtitle) ? p.name : (p.name + ", " + p.subtitle);
                     }
-                    new AlertDialog.Builder(this)
+                    newDialogBuilder()
                             .setTitle("Matching places")
                             .setItems(labels, (dialog, which) -> {
                                 previewSceneIndex = -1;
@@ -2026,6 +2043,22 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void updateHeroViewportAnimation() {
+        boolean visible = true;
+        if (scrollView != null && heroContainerRef != null && heroContainerRef.getBottom() > 0) {
+            visible = scrollView.getScrollY() < heroContainerRef.getBottom();
+        }
+        if (heroAnimView != null) heroAnimView.setViewportVisible(visible);
+        if (heroEmblemView != null) heroEmblemView.setViewportVisible(visible);
+    }
+
+    private AlertDialog.Builder newDialogBuilder() {
+        int resId = (theme != null && theme.isLight)
+                ? android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
+                : android.R.style.Theme_DeviceDefault_Dialog_Alert;
+        return new AlertDialog.Builder(this, resId);
+    }
+
     private String formatTemp(double tempC) {
         if (Double.isNaN(tempC)) return "—";
         double v = useFahrenheit ? (tempC * 9.0 / 5.0 + 32.0) : tempC;
@@ -2038,23 +2071,22 @@ public class MainActivity extends Activity {
             return iso.substring(11, 16);
         }
         try {
-            SimpleDateFormat in = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.US);
-            Date d = in.parse(iso.substring(0, 16));
-            if (d != null) {
-                return new SimpleDateFormat("h:mm a", Locale.ENGLISH).format(d);
-            }
+            int h = Integer.parseInt(iso.substring(11, 13));
+            String min = iso.substring(14, 16);
+            String amPm = h >= 12 ? "PM" : "AM";
+            int h12 = h % 12;
+            if (h12 == 0) h12 = 12;
+            return h12 + ":" + min + " " + amPm;
         } catch (Exception ignored) {
+            return iso.substring(11, 16);
         }
-        return iso.substring(11, 16);
     }
 
     private String formatDayName(String dateIso) {
         if (dateIso == null || dateIso.length() < 10) return "—";
         try {
-            SimpleDateFormat in = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
-            Date d = in.parse(dateIso.substring(0, 10));
-            if (d == null) return dateIso;
-            return new SimpleDateFormat("EEE, d", Locale.ENGLISH).format(d);
+            Date d = fmtIsoDate.parse(dateIso.substring(0, 10));
+            return d != null ? fmtDayName.format(d) : dateIso;
         } catch (Exception e) {
             return dateIso;
         }
@@ -2063,10 +2095,8 @@ public class MainActivity extends Activity {
     private String formatFullDate(String dateIso) {
         if (dateIso == null || dateIso.length() < 10) return "";
         try {
-            SimpleDateFormat in = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
-            Date d = in.parse(dateIso.substring(0, 10));
-            if (d == null) return "";
-            return new SimpleDateFormat("EEE, MMM d", Locale.ENGLISH).format(d);
+            Date d = fmtIsoDate.parse(dateIso.substring(0, 10));
+            return d != null ? fmtFullDate.format(d) : "";
         } catch (Exception e) {
             return "";
         }
@@ -2074,23 +2104,19 @@ public class MainActivity extends Activity {
 
     private String formatUpdatedLabel(WeatherBundle b) {
         String prefix = b.fromCache ? "Saved · " : "As of ";
-        String timePattern = use12Hour ? "h:mm a" : "HH:mm";
+        SimpleDateFormat metaFmt = use12Hour ? fmtMeta12 : fmtMeta24;
         String iso = b.current.localTimeIso;
         if (iso != null && iso.length() >= 16) {
             try {
-                SimpleDateFormat in = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.US);
-                Date d = in.parse(iso.substring(0, 16));
+                Date d = fmtIsoDateTime.parse(iso.substring(0, 16));
                 if (d != null) {
-                    String formatted = new SimpleDateFormat("EEE, MMM d · " + timePattern, Locale.ENGLISH).format(d);
-                    return prefix + formatted + " local";
+                    return prefix + metaFmt.format(d) + " local";
                 }
             } catch (Exception ignored) {
             }
         }
         if (b.fetchedAtMillis > 0L) {
-            String formatted = new SimpleDateFormat("EEE, MMM d · " + timePattern, Locale.ENGLISH)
-                    .format(new Date(b.fetchedAtMillis));
-            return prefix + formatted;
+            return prefix + metaFmt.format(new Date(b.fetchedAtMillis));
         }
         return prefix + formatClock(iso) + " local";
     }
@@ -2189,7 +2215,7 @@ public class MainActivity extends Activity {
             if (i > 0) sb.append("\n\n");
             sb.append(adv.title).append("\n").append(adv.message);
         }
-        new AlertDialog.Builder(this)
+        newDialogBuilder()
                 .setTitle("Weather advisories")
                 .setMessage(sb.toString())
                 .setPositiveButton("OK", null)
@@ -2236,7 +2262,7 @@ public class MainActivity extends Activity {
         sb.append(AstronomyCalculator.computeStargazingQuality(
                 cw.cloudCoverPercent, cw.visibilityMeters, cw.precipitationMm, moon.illuminationPercent));
 
-        new AlertDialog.Builder(this)
+        newDialogBuilder()
                 .setTitle("Sun & Moon Astronomy")
                 .setMessage(sb.toString().trim())
                 .setPositiveButton("OK", null)
