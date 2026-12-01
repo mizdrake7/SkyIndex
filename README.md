@@ -1,75 +1,33 @@
-# Sky Index
+# Sky Index (v1.2) — Android Source Project
 
-**Open-source weather for Android, built in native Java.** Sky Index has two
-editions that can be installed side by side. Both run on Android 7.0 or later.
+Fresh, zero-dependency Android Studio / Gradle source code for **Sky Index**, preserving the exact package identity (`com.skyindex.weather`), icon (`ic_weather.xml`), permissions, and Open-Meteo / CAMS / GeoNames + Photon APIs of `SkyIndex (1).apk`, with layout and animation upgrades inspired by HyperOS 3 Weather.
 
-## Download Lite or Plus
+## What's New in v1.2
+1. **Current-Day First Layout**:
+   - **Animated Top Hero Card** (temperature, condition, feels like, H/L, local time)
+   - **Weather Details** immediately below the hero card (Humidity, Wind & Gusts, UV Index, Visibility, Surface Pressure, Cloud Cover, Rain Now, Sunrise/Sunset)
+   - **Air Quality** (US AQI, PM2.5, PM10)
+   - **Next 24 Hours** horizontal strip
+   - **7-Day Forecast** placed below, with HyperOS 3-style temperature range bars (`TempRangeBarView`)
+2. **Animated Hero Card (`AnimatedWeatherHeroView`)**:
+   - Hardware-accelerated, zero-allocation-per-frame `Choreographer` loop supporting **Rain** (and Thunderstorm lightning), **Snow**, **Fog**, **Haze**, **Bright Sunlight**, and **Heat Wave** (plus Cloudy & Clear Night).
+   - Tap the scene badge in the top-right corner of the hero card at any time to cycle through and preview all 6 animations on-device.
+   - Automatically pauses in `onPause()` / `onDetachedFromWindow()` to prevent battery drain or memory leaks.
+3. **Stability & UX Improvements**:
+   - Quick `°C / °F` unit toggle saved in preferences.
+   - Edge-to-edge system bar inset handling for Android 15 (API 35).
+   - Null-safe JSON parsing, 1 MB response cap, non-fatal AQI loading, and lifecycle guards (`isFinishing() || isDestroyed()`) before UI updates.
 
-| Edition | What you get | APK |
-| --- | --- | --- |
-| **Lite 1.2** | Full forecast and air quality, a static weather illustration, and a compact download | [Download Lite · 42 KB](https://raw.githubusercontent.com/vbs-0/sky-index/62fbbe2606fc7fb30a7febcf791561d5d452d261/v1.6/SkyIndex-Lite.apk) |
-| **Plus 1.6** | Everything in Lite, plus motion, an hourly temperature chart, and two home screen widgets | [Download Plus · 161 KB](https://raw.githubusercontent.com/vbs-0/sky-index/62fbbe2606fc7fb30a7febcf791561d5d452d261/v1.6/SkyIndex-Plus.apk) |
+## Package & Signing Note
+- **Package Name (`applicationId`)**: `com.skyindex.weather`
+- **Main Activity**: `com.skyindex.weather.MainActivity`
+- **Version**: `versionCode 3`, `versionName "1.2"` (upgrades over `versionCode 2` / `1.1`)
+- **Signing Key**: Your uploaded `SkyIndex (1).apk` was signed with a debug certificate (`CN=Android Debug, O=Android, C=US`, SHA-256: `4A:41:87:12:A7:E9:43:B5:8B:30:1F:BB:F9:6B:04:38:51:6D:08:F6:33:78:BE:5B:94:EC:09:76:D0:62:98:FD`). Because an APK never contains its private key, build with that same keystore to update in-place, or uninstall the previous APK once before installing a build signed with a new keystore.
 
-[Release notes for both editions](https://github.com/vbs-0/sky-index/releases) ·
-[Apache 2.0 license](LICENSE)
+## Build Instructions
+1. Open this folder in **Android Studio** (or run `./gradlew assembleDebug` / `gradle assembleRelease` with Android SDK 35 installed).
+2. Output APK will be at `app/build/outputs/apk/debug/app-debug.apk` (or `release/app-release.apk`).
 
-## Features
-
-- **Local forecasts** for towns, villages, and neighborhoods. Search by name,
-  enter decimal coordinates such as `17.3850, 78.4867`, or use your current location.
-- **24-hour and seven-day weather** with rain chance, wind, UV, sunrise and
-  sunset, and air quality estimates.
-- **Saved forecasts** remain available for the selected place while offline.
-- **System light and dark themes**, a cloud launcher icon with themed Android
-  support, and Celsius or Fahrenheit.
-- Pull down or choose **Refresh forecast** from the menu. Open **About** for the
-  app version and data sources.
-
-### Plus scenes and widgets
-
-The **Current weather** and **3-day forecast** widgets use the selected place.
-Add them from **Settings** or your launcher’s widget picker. They share a
-forecast cache and refresh job scheduled about once per hour, subject to Android.
-Scene motion can be turned off in Settings and pauses offscreen and in Battery Saver.
-
-## Built for a small footprint
-
-Both editions use native Java views, the Android SDK, and R8. They have no
-third-party runtime dependencies. They fetch the hourly window needed for the
-screen alongside the full seven-day outlook. Plus decodes and caches individual
-full-resolution weather scenes as needed.
-
-The editions share their forecast and UI code. Lite’s package is
-`com.skyindex.weather`. Plus uses `com.skyindex.weather.plus`.
-
-## Build both APKs
-
-Install Android SDK Platform 35, Build-Tools 35.0.0, a JDK, and zip. Set
-`ANDROID_SDK_ROOT`, then run from the repository root:
-
-```sh
-./build-apk.sh          # SkyIndex-Lite.apk
-./build-apk.sh --plus   # SkyIndex-Plus.apk
-```
-
-Both APKs are debug-signed for sideloading. Set `ANDROID_DEBUG_KEYSTORE` to the
-matching key when building an update for an existing installation.
-
-## Data and privacy
-
-Location permission is used when you choose **Use my location**. Forecast
-requests send the selected coordinates to Open-Meteo. Place searches send
-the entered query to Open-Meteo’s geocoder or Photon. The selected place and
-last successful forecast are stored on the device.
-
-- Weather forecasts and current conditions. [Open-Meteo](https://open-meteo.com/)
-- Air quality estimates via Open-Meteo. [Copernicus Atmosphere Monitoring Service](https://atmosphere.copernicus.eu/)
-- Place results from [GeoNames](https://www.geonames.org/) and [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright) via [Photon](https://photon.komoot.io/).
-
-Open-Meteo’s public endpoints are intended for non-commercial use under the
-[provider’s terms](https://open-meteo.com/en/terms).
-
-## License
-
-Sky Index is open source under the [Apache License, Version 2.0](LICENSE).
-Weather and place data remain subject to their providers’ terms.
+## GitHub Actions Workflows Included
+1. **`.github/workflows/build-apk.yml` (Recommended — fastest)**: Runs on `ubuntu-latest` on every push or manual dispatch, compiles both Debug and signed Release APKs with JDK 17 + Gradle 8.10.2 + Android SDK 35, and uploads them as downloadable artifacts (`SkyIndex-v1.2-APKs`). Optional repo secrets (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`) let you sign with your own keystore.
+2. **`.github/workflows/ci-ssh.yml` (`CI ssh (Ubuntu 26.04)`)**: Your custom Ubuntu 26.04 workflow with fixed YAML indentation, Android SDK 35 + Gradle APK build + artifact upload, and an optional `enable_ssh` toggle for the `action-upterm` SSH debug session.

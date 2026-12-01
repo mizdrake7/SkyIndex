@@ -1,0 +1,77 @@
+name: CI ssh (Ubuntu 26.04)
+
+on:
+  workflow_dispatch:
+    inputs:
+      enable_ssh:
+        description: 'Open interactive SSH debug session (upterm) after build'
+        type: boolean
+        default: false
+
+jobs:
+  debug:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install packages
+        run: |
+          sudo apt update
+          sudo apt install -y             git             curl             wget             unzip             build-essential             llvm             clang             lld             busybox             cpio             flex             bison             bc             ccache             libselinux*             python3             python-is-python3             python3-pip             make             cmake             automake             autoconf             m4             pkg-config             libxml2-16             xsltproc             xz-utils             zstd             lz4             gzip             bzip2             openjdk-17-jdk             git-lfs             rsync             zip             gcc             g++             kmod             libssl-dev             libelf-dev             libncurses-dev             libdw-dev             dwarves             python3-venv             file             ca-certificates             pigz
+
+      - name: Setup repo
+        run: |
+          sudo mkdir -p /usr/local/bin
+          sudo curl -fsSL -o /usr/local/bin/repo https://storage.googleapis.com/git-repo-downloads/repo
+          sudo chmod +x /usr/local/bin/repo
+          repo --version
+          sudo ln -sf /usr/lib/x86_64-linux-gnu/libxml2.so.16 /usr/lib/x86_64-linux-gnu/libxml2.so.2 || true
+          sudo ldconfig
+
+      - name: Configure git
+        run: |
+          git config --global user.name "Subham Nayak"
+          git config --global user.email "fstab.subhu@gmail.com"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Install Android Command-Line Tools & SDK 35
+        run: |
+          export ANDROID_HOME="$HOME/android-sdk"
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          curl -fsSL -o /tmp/cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-extract
+          mv /tmp/cmdline-extract/cmdline-tools "$ANDROID_HOME/cmdline-tools/latest"
+          rm -rf /tmp/cmdline-tools.zip /tmp/cmdline-extract
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+
+      - name: Build SkyIndex APK
+        run: |
+          gradle assembleDebug assembleRelease --no-daemon
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/SkyIndex-v1.2-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -f -p 4             app/build/outputs/apk/release/app-release-unsigned.apk             dist/SkyIndex-v1.2-release-aligned.apk
+          keytool -genkeypair -v -keystore temp-release.jks -storetype PKCS12             -keyalg RSA -keysize 2048 -validity 10000             -alias skyindex -storepass skyindex123 -keypass skyindex123             -dname "CN=SkyIndex,O=SkyIndex,C=US"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign             --ks temp-release.jks --ks-pass pass:skyindex123             --ks-key-alias skyindex --key-pass pass:skyindex123             --out dist/SkyIndex-v1.2-release-signed.apk             dist/SkyIndex-v1.2-release-aligned.apk
+          rm -f dist/SkyIndex-v1.2-release-aligned.apk temp-release.jks
+          ls -lh dist/
+
+      - name: Upload APK Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SkyIndex-v1.2-APKs-ubuntu2604
+          path: dist/*.apk
+
+      - name: SSH Debug (tmate / upterm)
+        if: ${{ inputs.enable_ssh }}
+        uses: lhotari/action-upterm@v1
+        with:
+          limit-access-to-actor: false

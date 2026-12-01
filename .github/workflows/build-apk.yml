@@ -1,0 +1,66 @@
+name: Build SkyIndex APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Install Android SDK 35 components
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Build Debug & Release APKs
+        run: gradle assembleDebug assembleRelease --no-daemon
+
+      - name: Sign Release APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/SkyIndex-v1.2-debug.apk
+
+          UNSIGNED="app/build/outputs/apk/release/app-release-unsigned.apk"
+          ALIGNED="dist/SkyIndex-v1.2-release-aligned.apk"
+          SIGNED="dist/SkyIndex-v1.2-release-signed.apk"
+
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -f -p 4 "$UNSIGNED" "$ALIGNED"
+
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > release.jks
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign               --ks release.jks               --ks-pass "pass:$KEYSTORE_PASSWORD"               --ks-key-alias "$KEY_ALIAS"               --key-pass "pass:$KEY_PASSWORD"               --out "$SIGNED" "$ALIGNED"
+          else
+            keytool -genkeypair -v -keystore temp-release.jks -storetype PKCS12               -keyalg RSA -keysize 2048 -validity 10000               -alias skyindex -storepass skyindex123 -keypass skyindex123               -dname "CN=SkyIndex,O=SkyIndex,C=US"
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign               --ks temp-release.jks               --ks-pass pass:skyindex123               --ks-key-alias skyindex               --key-pass pass:skyindex123               --out "$SIGNED" "$ALIGNED"
+          fi
+          rm -f "$ALIGNED" release.jks temp-release.jks
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$SIGNED"
+
+      - name: Upload APK Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SkyIndex-v1.2-APKs
+          path: dist/*.apk

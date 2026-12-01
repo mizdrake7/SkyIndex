@@ -1,3 +1,0 @@
--keep,allowoptimization class com.skyindex.weather.CurrentWidget { public <init>(); }
--keep,allowoptimization class com.skyindex.weather.ForecastWidget { public <init>(); }
--keep,allowoptimization class com.skyindex.weather.WidgetRefreshJob { public <init>(); }
