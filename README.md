@@ -7,8 +7,8 @@ editions that can be installed side by side. Both run on Android 7.0 or later.
 
 | Edition | What you get | APK |
 | --- | --- | --- |
-| **Lite 1.2** | Full forecast and air quality, a static weather illustration, and a compact download | [Download Lite · 42 KB](https://github.com/vbs-0/sky-index/releases/download/v1.6/SkyIndex-Lite.apk) |
-| **Plus 1.6** | Everything in Lite, plus motion, an hourly temperature chart, and two home screen widgets | [Download Plus · 161 KB](https://github.com/vbs-0/sky-index/releases/download/v1.6/SkyIndex-Plus.apk) |
+| **Lite 1.2** | Full forecast and air quality, a static weather illustration, and a compact download | [Download Lite · 42 KB](https://raw.githubusercontent.com/vbs-0/sky-index/62fbbe2606fc7fb30a7febcf791561d5d452d261/v1.6/SkyIndex-Lite.apk) |
+| **Plus 1.6** | Everything in Lite, plus motion, an hourly temperature chart, and two home screen widgets | [Download Plus · 161 KB](https://raw.githubusercontent.com/vbs-0/sky-index/62fbbe2606fc7fb30a7febcf791561d5d452d261/v1.6/SkyIndex-Plus.apk) |
 
 [Release notes for both editions](https://github.com/vbs-0/sky-index/releases) ·
 [Apache 2.0 license](LICENSE)
