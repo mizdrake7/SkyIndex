@@ -8,6 +8,7 @@ import com.skyindex.weather.model.WeatherModels.AirQuality;
 import com.skyindex.weather.model.WeatherModels.CurrentWeather;
 import com.skyindex.weather.model.WeatherModels.DailyForecast;
 import com.skyindex.weather.model.WeatherModels.HourlyPoint;
+import com.skyindex.weather.model.WeatherModels.MinutelyPoint;
 import com.skyindex.weather.model.WeatherModels.PlaceLocation;
 import com.skyindex.weather.model.WeatherModels.WeatherBundle;
 
@@ -41,8 +42,12 @@ public final class WeatherRepository {
     private static final String KEY_PLACE_IS_CURRENT = "place_is_current";
     private static final String KEY_FETCHED_AT = "fetched_at";
     private static final String KEY_USE_FAHRENHEIT = "use_fahrenheit";
+    private static final String KEY_WIND_UNIT = "wind_unit";
+    private static final String KEY_USE_12H = "use_12h";
+    private static final String KEY_PLACE_CACHE_PREFIX = "place_cache_v1_";
+    private static final int MAX_SAVED_PLACES = 8;
 
-    private static final String USER_AGENT = "SkyIndex/1.2 (Android weather app)";
+    private static final String USER_AGENT = "SkyIndex/1.4 (Android weather app)";
     private static final int MAX_RESPONSE_BYTES = 1024 * 1024; // 1 MB safety cap
 
     private final SharedPreferences prefs;
@@ -57,6 +62,23 @@ public final class WeatherRepository {
 
     public void setUseFahrenheit(boolean value) {
         prefs.edit().putBoolean(KEY_USE_FAHRENHEIT, value).apply();
+    }
+
+    public WeatherModels.WindUnit getWindUnit() {
+        return WeatherModels.WindUnit.fromKey(prefs.getString(KEY_WIND_UNIT, "kmh"));
+    }
+
+    public void setWindUnit(WeatherModels.WindUnit unit) {
+        if (unit == null) unit = WeatherModels.WindUnit.KMH;
+        prefs.edit().putString(KEY_WIND_UNIT, unit.name()).apply();
+    }
+
+    public boolean isUse12Hour() {
+        return prefs.getBoolean(KEY_USE_12H, false);
+    }
+
+    public void setUse12Hour(boolean value) {
+        prefs.edit().putBoolean(KEY_USE_12H, value).apply();
     }
 
     public PlaceLocation loadSavedPlace() {
@@ -107,14 +129,43 @@ public final class WeatherRepository {
         }
     }
 
+    public WeatherBundle loadCachedWeatherForPlace(PlaceLocation loc) {
+        if (loc == null) return null;
+        String key = placeCacheKey(loc);
+        String raw = prefs.getString(key, null);
+        if (raw == null || raw.isEmpty()) {
+            PlaceLocation saved = loadSavedPlace();
+            if (saved != null && isSamePlace(saved, loc)) {
+                return loadCachedWeather();
+            }
+            return null;
+        }
+        try {
+            JSONObject wrap = new JSONObject(raw);
+            String wJson = wrap.optString("w", "");
+            if (wJson.isEmpty()) return null;
+            JSONObject weatherObj = new JSONObject(wJson);
+            String aJson = wrap.optString("a", "");
+            JSONObject aqiObj = !aJson.isEmpty() ? new JSONObject(aJson) : null;
+            WeatherBundle bundle = parseBundle(loc, weatherObj, aqiObj);
+            bundle.fetchedAtMillis = wrap.optLong("t", 0L);
+            bundle.fromCache = true;
+            return bundle;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     public WeatherBundle fetchWeather(PlaceLocation loc) throws IOException {
+        PlaceLocation resolvedLoc = resolvePlaceNameIfNeeded(loc);
         String forecastUrl = String.format(
                 Locale.US,
-                "https://api.open-meteo.com/v1/forecast?latitude=%.5f&longitude=%.5f&timezone=auto&forecast_days=7"
-                        + "&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,cloud_cover,surface_pressure,wind_speed_10m,wind_direction_10m,wind_gusts_10m"
-                        + "&hourly=temperature_2m,weather_code,precipitation_probability,is_day,visibility,uv_index"
-                        + "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,uv_index_max",
-                loc.latitude, loc.longitude
+                "https://api.open-meteo.com/v1/forecast?latitude=%.5f&longitude=%.5f&timezone=auto&past_days=1&forecast_days=7"
+                        + "&current=temperature_2m,relative_humidity_2m,apparent_temperature,dew_point_2m,is_day,precipitation,weather_code,cloud_cover,surface_pressure,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m"
+                        + "&minutely_15=precipitation"
+                        + "&hourly=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,precipitation_probability,precipitation,wind_speed_10m,surface_pressure,is_day,visibility,uv_index"
+                        + "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,wind_speed_10m_max,sunrise,sunset,uv_index_max",
+                resolvedLoc.latitude, resolvedLoc.longitude
         );
 
         String weatherRaw = httpGet(forecastUrl);
@@ -131,8 +182,8 @@ public final class WeatherRepository {
         try {
             String aqiUrl = String.format(
                     Locale.US,
-                    "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=%.5f&longitude=%.5f&current=us_aqi,pm2_5,pm10",
-                    loc.latitude, loc.longitude
+                    "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=%.5f&longitude=%.5f&current=us_aqi,pm2_5,pm10,ozone,nitrogen_dioxide,alder_pollen,birch_pollen,grass_pollen,mugwort_pollen,olive_pollen,ragweed_pollen",
+                    resolvedLoc.latitude, resolvedLoc.longitude
             );
             aqiRaw = httpGet(aqiUrl);
             aqiObj = new JSONObject(aqiRaw);
@@ -140,18 +191,58 @@ public final class WeatherRepository {
         }
 
         long now = System.currentTimeMillis();
-        savePlace(loc);
-        rememberPlace(loc);
+        savePlace(resolvedLoc);
+        rememberPlace(resolvedLoc);
         prefs.edit()
                 .putString(KEY_WEATHER_JSON, weatherRaw)
                 .putString(KEY_AQI_JSON, aqiRaw != null ? aqiRaw : "")
                 .putLong(KEY_FETCHED_AT, now)
                 .apply();
+        savePerPlaceCache(resolvedLoc, weatherRaw, aqiRaw, now);
 
-        WeatherBundle bundle = parseBundle(loc, weatherObj, aqiObj);
+        WeatherBundle bundle = parseBundle(resolvedLoc, weatherObj, aqiObj);
         bundle.fetchedAtMillis = now;
         bundle.fromCache = false;
         return bundle;
+    }
+
+    private PlaceLocation resolvePlaceNameIfNeeded(PlaceLocation loc) {
+        if (loc == null || !loc.isCurrentLocation || !"Current location".equals(loc.name)) {
+            return loc;
+        }
+        try {
+            String url = String.format(
+                    Locale.US,
+                    "https://photon.komoot.io/reverse?lon=%.5f&lat=%.5f",
+                    loc.longitude, loc.latitude
+            );
+            String raw = httpGet(url, 4_000, 5_000);
+            JSONObject obj = new JSONObject(raw);
+            JSONArray features = obj.optJSONArray("features");
+            if (features != null && features.length() > 0) {
+                JSONObject props = features.getJSONObject(0).optJSONObject("properties");
+                if (props != null) {
+                    String city = props.optString("city", "");
+                    String town = props.optString("town", "");
+                    String village = props.optString("village", "");
+                    String locality = props.optString("locality", "");
+                    String name = props.optString("name", "");
+                    String displayName = !city.isEmpty() ? city
+                            : (!town.isEmpty() ? town
+                            : (!village.isEmpty() ? village
+                            : (!locality.isEmpty() ? locality : name)));
+                    if (!displayName.isEmpty()) {
+                        String sub = joinNonEmpty(", ",
+                                props.optString("state", ""),
+                                props.optString("country", "")
+                        );
+                        return new PlaceLocation(displayName, sub, loc.latitude, loc.longitude, true);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return loc;
     }
 
     public List<PlaceLocation> searchPlaces(String query) throws IOException {
@@ -227,24 +318,34 @@ public final class WeatherRepository {
             cw.localTimeIso = cur.optString("time", "");
             cw.temperatureC = cur.optDouble("temperature_2m", Double.NaN);
             cw.apparentTempC = cur.optDouble("apparent_temperature", Double.NaN);
+            cw.dewPointC = cur.optDouble("dew_point_2m", Double.NaN);
             cw.humidityPercent = cur.has("relative_humidity_2m") ? cur.optInt("relative_humidity_2m", -1) : -1;
             cw.isDay = cur.optInt("is_day", 1) == 1;
             cw.precipitationMm = cur.optDouble("precipitation", Double.NaN);
             cw.weatherCode = cur.optInt("weather_code", 0);
             cw.cloudCoverPercent = cur.has("cloud_cover") ? cur.optInt("cloud_cover", -1) : -1;
             cw.surfacePressureHpa = cur.optDouble("surface_pressure", Double.NaN);
+            cw.pressureMslHpa = cur.optDouble("pressure_msl", Double.NaN);
             cw.windSpeedKmh = cur.optDouble("wind_speed_10m", Double.NaN);
             cw.windGustsKmh = cur.optDouble("wind_gusts_10m", Double.NaN);
             cw.windDirectionDeg = cur.has("wind_direction_10m") ? cur.optInt("wind_direction_10m", -1) : -1;
         }
+        if (Double.isNaN(cw.dewPointC)) {
+            cw.dewPointC = WeatherModels.computeDewPointC(cw.temperatureC, cw.humidityPercent);
+        }
 
-        // Parse hourly & align current hour for visibility & UV index
+        // Parse hourly & align current hour for visibility, UV index, and pressure trend
         JSONObject hourly = root.optJSONObject("hourly");
         if (hourly != null) {
             JSONArray times = hourly.optJSONArray("time");
             JSONArray temps = hourly.optJSONArray("temperature_2m");
+            JSONArray appTemps = hourly.optJSONArray("apparent_temperature");
+            JSONArray hums = hourly.optJSONArray("relative_humidity_2m");
             JSONArray codes = hourly.optJSONArray("weather_code");
             JSONArray probs = hourly.optJSONArray("precipitation_probability");
+            JSONArray precips = hourly.optJSONArray("precipitation");
+            JSONArray winds = hourly.optJSONArray("wind_speed_10m");
+            JSONArray pressArr = hourly.optJSONArray("surface_pressure");
             JSONArray days = hourly.optJSONArray("is_day");
             JSONArray visArr = hourly.optJSONArray("visibility");
             JSONArray uvArr = hourly.optJSONArray("uv_index");
@@ -267,21 +368,71 @@ public final class WeatherRepository {
                 if (uvArr != null && startIdx < uvArr.length()) {
                     cw.uvIndex = uvArr.optDouble(startIdx, Double.NaN);
                 }
+                if (pressArr != null && startIdx < pressArr.length()) {
+                    double pNow = pressArr.optDouble(startIdx, Double.NaN);
+                    double pRef = Double.NaN;
+                    if (startIdx >= 3) {
+                        pRef = pressArr.optDouble(startIdx - 3, Double.NaN);
+                        if (!Double.isNaN(pNow) && !Double.isNaN(pRef)) {
+                            double diff = pNow - pRef;
+                            cw.pressureTrend = diff >= 1.0 ? "Rising" : (diff <= -1.0 ? "Falling" : "Steady");
+                        }
+                    } else if (startIdx + 3 < pressArr.length()) {
+                        pRef = pressArr.optDouble(startIdx + 3, Double.NaN);
+                        if (!Double.isNaN(pNow) && !Double.isNaN(pRef)) {
+                            double diff = pRef - pNow;
+                            cw.pressureTrend = diff >= 1.0 ? "Rising" : (diff <= -1.0 ? "Falling" : "Steady");
+                        }
+                    }
+                }
 
                 int endIdx = Math.min(times.length(), startIdx + 24);
                 for (int i = startIdx; i < endIdx; i++) {
                     HourlyPoint hp = new HourlyPoint();
                     hp.timeIso = times.optString(i, "");
                     hp.temperatureC = temps != null ? temps.optDouble(i, Double.NaN) : Double.NaN;
+                    hp.apparentTempC = appTemps != null ? appTemps.optDouble(i, Double.NaN) : Double.NaN;
+                    hp.humidityPercent = hums != null ? hums.optInt(i, -1) : -1;
                     hp.weatherCode = codes != null ? codes.optInt(i, 0) : 0;
                     hp.precipProb = probs != null ? probs.optInt(i, -1) : -1;
+                    hp.precipitationMm = precips != null ? precips.optDouble(i, Double.NaN) : Double.NaN;
+                    hp.windSpeedKmh = winds != null ? winds.optDouble(i, Double.NaN) : Double.NaN;
+                    hp.uvIndex = uvArr != null ? uvArr.optDouble(i, Double.NaN) : Double.NaN;
                     hp.isDay = days == null || days.optInt(i, 1) == 1;
                     bundle.hourly.add(hp);
                 }
             }
         }
 
-        // Parse 7-day forecast
+        // Parse 15-minute precipitation nowcast (next 2 hours)
+        JSONObject minutely = root.optJSONObject("minutely_15");
+        if (minutely != null) {
+            JSONArray mTimes = minutely.optJSONArray("time");
+            JSONArray mPrecip = minutely.optJSONArray("precipitation");
+            if (mTimes != null && mPrecip != null && mTimes.length() > 0) {
+                int mStart = 0;
+                if (cw.localTimeIso != null && cw.localTimeIso.length() >= 16) {
+                    String nowKey = cw.localTimeIso.substring(0, 16);
+                    for (int i = 0; i < mTimes.length(); i++) {
+                        String t = mTimes.optString(i, "");
+                        if (t.compareTo(nowKey) >= 0) {
+                            mStart = Math.max(0, i - (t.equals(nowKey) ? 0 : 1));
+                            break;
+                        }
+                    }
+                }
+                int mEnd = Math.min(mTimes.length(), mStart + 8);
+                for (int i = mStart; i < mEnd; i++) {
+                    MinutelyPoint mp = new MinutelyPoint();
+                    mp.timeIso = mTimes.optString(i, "");
+                    double p = mPrecip.optDouble(i, 0.0);
+                    mp.precipitationMm = Double.isNaN(p) ? 0.0 : Math.max(0.0, p);
+                    bundle.minutely.add(mp);
+                }
+            }
+        }
+
+        // Parse 7-day forecast (skipping yesterday if past_days=1 is present)
         JSONObject daily = root.optJSONObject("daily");
         if (daily != null) {
             JSONArray dates = daily.optJSONArray("time");
@@ -289,19 +440,36 @@ public final class WeatherRepository {
             JSONArray maxes = daily.optJSONArray("temperature_2m_max");
             JSONArray mins = daily.optJSONArray("temperature_2m_min");
             JSONArray probs = daily.optJSONArray("precipitation_probability_max");
+            JSONArray precipSums = daily.optJSONArray("precipitation_sum");
+            JSONArray windMaxes = daily.optJSONArray("wind_speed_10m_max");
             JSONArray sunrises = daily.optJSONArray("sunrise");
             JSONArray sunsets = daily.optJSONArray("sunset");
             JSONArray uvs = daily.optJSONArray("uv_index_max");
 
-            if (dates != null) {
-                int len = Math.min(7, dates.length());
-                for (int i = 0; i < len; i++) {
+            if (dates != null && dates.length() > 0) {
+                int todayIdx = 0;
+                if (cw.localTimeIso != null && cw.localTimeIso.length() >= 10) {
+                    String todayPrefix = cw.localTimeIso.substring(0, 10);
+                    for (int i = 0; i < dates.length(); i++) {
+                        if (dates.optString(i, "").startsWith(todayPrefix)) {
+                            todayIdx = i;
+                            break;
+                        }
+                    }
+                }
+                if (todayIdx > 0 && maxes != null) {
+                    cw.yesterdayMaxC = maxes.optDouble(todayIdx - 1, Double.NaN);
+                }
+                int endDaily = Math.min(dates.length(), todayIdx + 7);
+                for (int i = todayIdx; i < endDaily; i++) {
                     DailyForecast df = new DailyForecast();
                     df.dateIso = dates.optString(i, "");
                     df.weatherCode = codes != null ? codes.optInt(i, 0) : 0;
                     df.maxTempC = maxes != null ? maxes.optDouble(i, Double.NaN) : Double.NaN;
                     df.minTempC = mins != null ? mins.optDouble(i, Double.NaN) : Double.NaN;
                     df.precipProbMax = probs != null ? probs.optInt(i, -1) : -1;
+                    df.precipitationSumMm = precipSums != null ? precipSums.optDouble(i, Double.NaN) : Double.NaN;
+                    df.windSpeedMaxKmh = windMaxes != null ? windMaxes.optDouble(i, Double.NaN) : Double.NaN;
                     df.sunriseIso = sunrises != null ? sunrises.optString(i, "") : "";
                     df.sunsetIso = sunsets != null ? sunsets.optString(i, "") : "";
                     df.uvIndexMax = uvs != null ? uvs.optDouble(i, Double.NaN) : Double.NaN;
@@ -318,7 +486,7 @@ public final class WeatherRepository {
             }
         }
 
-        // Parse Air Quality
+        // Parse Air Quality & Pollen
         if (aqiRoot != null) {
             JSONObject aCur = aqiRoot.optJSONObject("current");
             if (aCur != null) {
@@ -326,6 +494,14 @@ public final class WeatherRepository {
                 aq.usAqi = aCur.has("us_aqi") && !aCur.isNull("us_aqi") ? aCur.optInt("us_aqi", -1) : -1;
                 aq.pm25 = aCur.optDouble("pm2_5", Double.NaN);
                 aq.pm10 = aCur.optDouble("pm10", Double.NaN);
+                aq.ozone = aCur.optDouble("ozone", Double.NaN);
+                aq.no2 = aCur.optDouble("nitrogen_dioxide", Double.NaN);
+                aq.pollenAlder = aCur.optDouble("alder_pollen", Double.NaN);
+                aq.pollenBirch = aCur.optDouble("birch_pollen", Double.NaN);
+                aq.pollenGrass = aCur.optDouble("grass_pollen", Double.NaN);
+                aq.pollenMugwort = aCur.optDouble("mugwort_pollen", Double.NaN);
+                aq.pollenOlive = aCur.optDouble("olive_pollen", Double.NaN);
+                aq.pollenRagweed = aCur.optDouble("ragweed_pollen", Double.NaN);
             }
         }
 
@@ -333,13 +509,17 @@ public final class WeatherRepository {
     }
 
     private String httpGet(String urlStr) throws IOException {
+        return httpGet(urlStr, 12_000, 15_000);
+    }
+
+    private String httpGet(String urlStr, int connectTimeoutMs, int readTimeoutMs) throws IOException {
         HttpURLConnection conn = null;
         try {
             URL url = new URL(urlStr);
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("GET");
-            conn.setConnectTimeout(12_000);
-            conn.setReadTimeout(15_000);
+            conn.setConnectTimeout(connectTimeoutMs);
+            conn.setReadTimeout(readTimeoutMs);
             conn.setRequestProperty("User-Agent", USER_AGENT);
             conn.setRequestProperty("Accept", "application/json");
 
@@ -378,6 +558,26 @@ public final class WeatherRepository {
         return sb.toString();
     }
 
+    public static boolean isSamePlace(PlaceLocation a, PlaceLocation b) {
+        if (a == null || b == null) return false;
+        return Math.abs(a.latitude - b.latitude) < 0.01 && Math.abs(a.longitude - b.longitude) < 0.01;
+    }
+
+    private static String placeCacheKey(PlaceLocation loc) {
+        return String.format(Locale.US, "%s%.2f_%.2f", KEY_PLACE_CACHE_PREFIX, loc.latitude, loc.longitude);
+    }
+
+    private void savePerPlaceCache(PlaceLocation loc, String weatherRaw, String aqiRaw, long fetchedAt) {
+        try {
+            JSONObject wrap = new JSONObject();
+            wrap.put("w", weatherRaw);
+            wrap.put("a", aqiRaw != null ? aqiRaw : "");
+            wrap.put("t", fetchedAt);
+            prefs.edit().putString(placeCacheKey(loc), wrap.toString()).apply();
+        } catch (Exception ignored) {
+        }
+    }
+
     public List<PlaceLocation> getRecentPlaces() {
         List<PlaceLocation> list = new ArrayList<>();
         String raw = prefs.getString("recent_places_json", "[]");
@@ -405,9 +605,12 @@ public final class WeatherRepository {
         List<PlaceLocation> updated = new ArrayList<>();
         updated.add(loc);
         for (PlaceLocation p : existing) {
-            boolean same = Math.abs(p.latitude - loc.latitude) < 0.01 && Math.abs(p.longitude - loc.longitude) < 0.01;
-            if (!same && updated.size() < 6) {
-                updated.add(p);
+            if (!isSamePlace(p, loc)) {
+                if (updated.size() < MAX_SAVED_PLACES) {
+                    updated.add(p);
+                } else {
+                    prefs.edit().remove(placeCacheKey(p)).apply();
+                }
             }
         }
         saveRecentPlacesList(updated);
@@ -418,9 +621,11 @@ public final class WeatherRepository {
         List<PlaceLocation> existing = getRecentPlaces();
         List<PlaceLocation> updated = new ArrayList<>();
         for (PlaceLocation p : existing) {
-            boolean same = Math.abs(p.latitude - loc.latitude) < 0.01 && Math.abs(p.longitude - loc.longitude) < 0.01;
-            if (!same) updated.add(p);
+            if (!isSamePlace(p, loc)) {
+                updated.add(p);
+            }
         }
+        prefs.edit().remove(placeCacheKey(loc)).apply();
         saveRecentPlacesList(updated);
     }
 

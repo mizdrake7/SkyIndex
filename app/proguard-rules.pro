@@ -1,2 +1,3 @@
 -keep class com.skyindex.weather.MainActivity { *; }
+-keep class com.skyindex.weather.WeatherWidgetProvider { *; }
 -keep class com.skyindex.weather.ui.** { *; }
