@@ -106,11 +106,18 @@ public final class WeatherModels {
         public final String phaseName;
         public final double phaseFraction; // 0 = New, 0.5 = Full, 1 = New
         public final int illuminationPercent;
+        public final double lunarAgeDays;
+        public final int daysToFullMoon;
+        public final int daysToNewMoon;
 
-        public MoonInfo(String phaseName, double phaseFraction, int illuminationPercent) {
+        public MoonInfo(String phaseName, double phaseFraction, int illuminationPercent,
+                        double lunarAgeDays, int daysToFullMoon, int daysToNewMoon) {
             this.phaseName = phaseName;
             this.phaseFraction = phaseFraction;
             this.illuminationPercent = illuminationPercent;
+            this.lunarAgeDays = lunarAgeDays;
+            this.daysToFullMoon = daysToFullMoon;
+            this.daysToNewMoon = daysToNewMoon;
         }
     }
 
@@ -135,6 +142,10 @@ public final class WeatherModels {
         public double todayMaxC = Double.NaN;
         public double todayMinC = Double.NaN;
         public double yesterdayMaxC = Double.NaN;
+        public String yesterdaySunriseIso = "";
+        public String yesterdaySunsetIso = "";
+        public double sunshineDurationSec = Double.NaN;
+        public double precipitationHours = Double.NaN;
         public String sunriseIso = "";
         public String sunsetIso = "";
         public String localTimeIso = "";
@@ -143,10 +154,12 @@ public final class WeatherModels {
 
     public static final class AirQuality {
         public int usAqi = -1;
+        public int euAqi = -1;
         public double pm25 = Double.NaN;
         public double pm10 = Double.NaN;
         public double ozone = Double.NaN;
         public double no2 = Double.NaN;
+        public double so2 = Double.NaN;
         public double pollenAlder = Double.NaN;
         public double pollenBirch = Double.NaN;
         public double pollenGrass = Double.NaN;
@@ -155,8 +168,8 @@ public final class WeatherModels {
         public double pollenRagweed = Double.NaN;
 
         public boolean hasData() {
-            return usAqi >= 0 || !Double.isNaN(pm25) || !Double.isNaN(pm10)
-                    || !Double.isNaN(ozone) || !Double.isNaN(no2);
+            return usAqi >= 0 || euAqi >= 0 || !Double.isNaN(pm25) || !Double.isNaN(pm10)
+                    || !Double.isNaN(ozone) || !Double.isNaN(no2) || !Double.isNaN(so2);
         }
 
         public boolean hasPollenData() {
@@ -191,7 +204,9 @@ public final class WeatherModels {
         public double temperatureC = Double.NaN;
         public double apparentTempC = Double.NaN;
         public int humidityPercent = -1;
+        public int cloudCoverPercent = -1;
         public double windSpeedKmh = Double.NaN;
+        public double windGustsKmh = Double.NaN;
         public double precipitationMm = Double.NaN;
         public double uvIndex = Double.NaN;
         public int weatherCode = 0;
@@ -206,6 +221,8 @@ public final class WeatherModels {
         public double minTempC = Double.NaN;
         public int precipProbMax = -1;
         public double precipitationSumMm = Double.NaN;
+        public double precipitationHours = Double.NaN;
+        public double sunshineDurationSec = Double.NaN;
         public double windSpeedMaxKmh = Double.NaN;
         public double uvIndexMax = Double.NaN;
         public String sunriseIso = "";
@@ -338,34 +355,20 @@ public final class WeatherModels {
         }
     }
 
-    public static MoonInfo computeMoonPhase(String dateIso) {
-        long millis = System.currentTimeMillis();
-        if (dateIso != null && dateIso.length() >= 10) {
-            try {
-                java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US);
-                sdf.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
-                java.util.Date parsed = sdf.parse(dateIso.substring(0, 10));
-                if (parsed != null) {
-                    millis = parsed.getTime() + 12L * 3600L * 1000L;
-                }
-            } catch (Exception ignored) {
-            }
+    public static double computeWetBulbC(double tempC, int humidityPercent) {
+        if (Double.isNaN(tempC) || humidityPercent < 5 || humidityPercent > 100) {
+            return Double.NaN;
         }
-        final double refNewMoonMs = 947182440000.0; // 2000-01-06T18:14:00Z
-        final double synodicMonthMs = 29.53058867 * 86400000.0;
-        double cycles = (millis - refNewMoonMs) / synodicMonthMs;
-        double phase = ((cycles % 1.0) + 1.0) % 1.0;
-        int illum = (int) Math.round((1.0 - Math.cos(phase * 2.0 * Math.PI)) * 50.0);
-        String name;
-        if (phase < 0.0625 || phase >= 0.9375) name = "New Moon";
-        else if (phase < 0.1875) name = "Waxing Crescent";
-        else if (phase < 0.3125) name = "First Quarter";
-        else if (phase < 0.4375) name = "Waxing Gibbous";
-        else if (phase < 0.5625) name = "Full Moon";
-        else if (phase < 0.6875) name = "Waning Gibbous";
-        else if (phase < 0.8125) name = "Last Quarter";
-        else name = "Waning Crescent";
-        return new MoonInfo(name, phase, illum);
+        double rh = humidityPercent;
+        return tempC * Math.atan(0.151977 * Math.sqrt(rh + 8.313659))
+                + Math.atan(tempC + rh)
+                - Math.atan(rh - 1.676331)
+                + 0.00391838 * Math.pow(rh, 1.5) * Math.atan(0.023101 * rh)
+                - 4.686035;
+    }
+
+    public static MoonInfo computeMoonPhase(String dateIso) {
+        return AstronomyCalculator.computeMoonInfo(dateIso);
     }
 
     public static String beaufortLabel(double kmh) {

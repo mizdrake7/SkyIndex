@@ -55,9 +55,14 @@ public final class SunArcView extends View {
         float h = getHeight();
         if (w <= 0 || h <= 0) return;
 
-        float padX = w * 0.08f;
-        float baseY = h * 0.82f;
-        float peakY = h * 0.16f;
+        float d = getResources().getDisplayMetrics().density;
+        float padX = w * 0.06f;
+        float baseY = h - 6f * d;
+        float peakY = 8f * d;
+        if (baseY <= peakY + 4f * d) {
+            baseY = h * 0.84f;
+            peakY = h * 0.16f;
+        }
         float spanW = w - padX * 2f;
 
         canvas.drawLine(padX * 0.5f, baseY, w - padX * 0.5f, baseY, horizonPaint);
@@ -84,10 +89,9 @@ public final class SunArcView extends View {
 
         float sx = padX + progress * spanW;
         float sy = baseY - (4f * progress * (1f - progress)) * (baseY - peakY);
-        float d = getResources().getDisplayMetrics().density;
         if (isDay) {
-            canvas.drawCircle(sx, sy, 10f * d, sunGlowPaint);
+            canvas.drawCircle(sx, sy, 8f * d, sunGlowPaint);
         }
-        canvas.drawCircle(sx, sy, 5f * d, sunCorePaint);
+        canvas.drawCircle(sx, sy, 4.2f * d, sunCorePaint);
     }
 }

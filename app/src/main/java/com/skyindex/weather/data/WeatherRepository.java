@@ -47,7 +47,7 @@ public final class WeatherRepository {
     private static final String KEY_PLACE_CACHE_PREFIX = "place_cache_v1_";
     private static final int MAX_SAVED_PLACES = 8;
 
-    private static final String USER_AGENT = "SkyIndex/1.4 (Android weather app)";
+    private static final String USER_AGENT = "SkyIndex/1.5 (Android weather app)";
     private static final int MAX_RESPONSE_BYTES = 1024 * 1024; // 1 MB safety cap
 
     private final SharedPreferences prefs;
@@ -163,8 +163,8 @@ public final class WeatherRepository {
                 "https://api.open-meteo.com/v1/forecast?latitude=%.5f&longitude=%.5f&timezone=auto&past_days=1&forecast_days=7"
                         + "&current=temperature_2m,relative_humidity_2m,apparent_temperature,dew_point_2m,is_day,precipitation,weather_code,cloud_cover,surface_pressure,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m"
                         + "&minutely_15=precipitation"
-                        + "&hourly=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,precipitation_probability,precipitation,wind_speed_10m,surface_pressure,is_day,visibility,uv_index"
-                        + "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,wind_speed_10m_max,sunrise,sunset,uv_index_max",
+                        + "&hourly=temperature_2m,apparent_temperature,relative_humidity_2m,cloud_cover,weather_code,precipitation_probability,precipitation,wind_speed_10m,wind_gusts_10m,surface_pressure,is_day,visibility,uv_index"
+                        + "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,precipitation_hours,sunshine_duration,wind_speed_10m_max,sunrise,sunset,uv_index_max",
                 resolvedLoc.latitude, resolvedLoc.longitude
         );
 
@@ -175,6 +175,9 @@ public final class WeatherRepository {
         } catch (Exception e) {
             throw new IOException("Invalid weather payload", e);
         }
+        if (weatherObj.optBoolean("error", false)) {
+            throw new IOException(weatherObj.optString("reason", "Weather provider returned an error"));
+        }
 
         // Air quality is non-fatal: if CAMS/AQI endpoint fails, weather still renders cleanly
         String aqiRaw = null;
@@ -182,11 +185,15 @@ public final class WeatherRepository {
         try {
             String aqiUrl = String.format(
                     Locale.US,
-                    "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=%.5f&longitude=%.5f&current=us_aqi,pm2_5,pm10,ozone,nitrogen_dioxide,alder_pollen,birch_pollen,grass_pollen,mugwort_pollen,olive_pollen,ragweed_pollen",
+                    "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=%.5f&longitude=%.5f&current=us_aqi,european_aqi,pm2_5,pm10,ozone,nitrogen_dioxide,sulphur_dioxide,alder_pollen,birch_pollen,grass_pollen,mugwort_pollen,olive_pollen,ragweed_pollen",
                     resolvedLoc.latitude, resolvedLoc.longitude
             );
             aqiRaw = httpGet(aqiUrl);
             aqiObj = new JSONObject(aqiRaw);
+            if (aqiObj.optBoolean("error", false)) {
+                aqiObj = null;
+                aqiRaw = null;
+            }
         } catch (Exception ignored) {
         }
 
@@ -341,10 +348,12 @@ public final class WeatherRepository {
             JSONArray temps = hourly.optJSONArray("temperature_2m");
             JSONArray appTemps = hourly.optJSONArray("apparent_temperature");
             JSONArray hums = hourly.optJSONArray("relative_humidity_2m");
+            JSONArray clouds = hourly.optJSONArray("cloud_cover");
             JSONArray codes = hourly.optJSONArray("weather_code");
             JSONArray probs = hourly.optJSONArray("precipitation_probability");
             JSONArray precips = hourly.optJSONArray("precipitation");
             JSONArray winds = hourly.optJSONArray("wind_speed_10m");
+            JSONArray gusts = hourly.optJSONArray("wind_gusts_10m");
             JSONArray pressArr = hourly.optJSONArray("surface_pressure");
             JSONArray days = hourly.optJSONArray("is_day");
             JSONArray visArr = hourly.optJSONArray("visibility");
@@ -393,10 +402,12 @@ public final class WeatherRepository {
                     hp.temperatureC = temps != null ? temps.optDouble(i, Double.NaN) : Double.NaN;
                     hp.apparentTempC = appTemps != null ? appTemps.optDouble(i, Double.NaN) : Double.NaN;
                     hp.humidityPercent = hums != null ? hums.optInt(i, -1) : -1;
+                    hp.cloudCoverPercent = clouds != null ? clouds.optInt(i, -1) : -1;
                     hp.weatherCode = codes != null ? codes.optInt(i, 0) : 0;
                     hp.precipProb = probs != null ? probs.optInt(i, -1) : -1;
                     hp.precipitationMm = precips != null ? precips.optDouble(i, Double.NaN) : Double.NaN;
                     hp.windSpeedKmh = winds != null ? winds.optDouble(i, Double.NaN) : Double.NaN;
+                    hp.windGustsKmh = gusts != null ? gusts.optDouble(i, Double.NaN) : Double.NaN;
                     hp.uvIndex = uvArr != null ? uvArr.optDouble(i, Double.NaN) : Double.NaN;
                     hp.isDay = days == null || days.optInt(i, 1) == 1;
                     bundle.hourly.add(hp);
@@ -441,6 +452,8 @@ public final class WeatherRepository {
             JSONArray mins = daily.optJSONArray("temperature_2m_min");
             JSONArray probs = daily.optJSONArray("precipitation_probability_max");
             JSONArray precipSums = daily.optJSONArray("precipitation_sum");
+            JSONArray precipHours = daily.optJSONArray("precipitation_hours");
+            JSONArray sunshineSecs = daily.optJSONArray("sunshine_duration");
             JSONArray windMaxes = daily.optJSONArray("wind_speed_10m_max");
             JSONArray sunrises = daily.optJSONArray("sunrise");
             JSONArray sunsets = daily.optJSONArray("sunset");
@@ -457,8 +470,10 @@ public final class WeatherRepository {
                         }
                     }
                 }
-                if (todayIdx > 0 && maxes != null) {
-                    cw.yesterdayMaxC = maxes.optDouble(todayIdx - 1, Double.NaN);
+                if (todayIdx > 0) {
+                    if (maxes != null) cw.yesterdayMaxC = maxes.optDouble(todayIdx - 1, Double.NaN);
+                    if (sunrises != null) cw.yesterdaySunriseIso = sunrises.optString(todayIdx - 1, "");
+                    if (sunsets != null) cw.yesterdaySunsetIso = sunsets.optString(todayIdx - 1, "");
                 }
                 int endDaily = Math.min(dates.length(), todayIdx + 7);
                 for (int i = todayIdx; i < endDaily; i++) {
@@ -469,6 +484,8 @@ public final class WeatherRepository {
                     df.minTempC = mins != null ? mins.optDouble(i, Double.NaN) : Double.NaN;
                     df.precipProbMax = probs != null ? probs.optInt(i, -1) : -1;
                     df.precipitationSumMm = precipSums != null ? precipSums.optDouble(i, Double.NaN) : Double.NaN;
+                    df.precipitationHours = precipHours != null ? precipHours.optDouble(i, Double.NaN) : Double.NaN;
+                    df.sunshineDurationSec = sunshineSecs != null ? sunshineSecs.optDouble(i, Double.NaN) : Double.NaN;
                     df.windSpeedMaxKmh = windMaxes != null ? windMaxes.optDouble(i, Double.NaN) : Double.NaN;
                     df.sunriseIso = sunrises != null ? sunrises.optString(i, "") : "";
                     df.sunsetIso = sunsets != null ? sunsets.optString(i, "") : "";
@@ -482,6 +499,8 @@ public final class WeatherRepository {
                     cw.sunriseIso = today.sunriseIso;
                     cw.sunsetIso = today.sunsetIso;
                     cw.uvIndexMax = today.uvIndexMax;
+                    cw.sunshineDurationSec = today.sunshineDurationSec;
+                    cw.precipitationHours = today.precipitationHours;
                 }
             }
         }
@@ -492,10 +511,12 @@ public final class WeatherRepository {
             if (aCur != null) {
                 AirQuality aq = bundle.airQuality;
                 aq.usAqi = aCur.has("us_aqi") && !aCur.isNull("us_aqi") ? aCur.optInt("us_aqi", -1) : -1;
+                aq.euAqi = aCur.has("european_aqi") && !aCur.isNull("european_aqi") ? aCur.optInt("european_aqi", -1) : -1;
                 aq.pm25 = aCur.optDouble("pm2_5", Double.NaN);
                 aq.pm10 = aCur.optDouble("pm10", Double.NaN);
                 aq.ozone = aCur.optDouble("ozone", Double.NaN);
                 aq.no2 = aCur.optDouble("nitrogen_dioxide", Double.NaN);
+                aq.so2 = aCur.optDouble("sulphur_dioxide", Double.NaN);
                 aq.pollenAlder = aCur.optDouble("alder_pollen", Double.NaN);
                 aq.pollenBirch = aCur.optDouble("birch_pollen", Double.NaN);
                 aq.pollenGrass = aCur.optDouble("grass_pollen", Double.NaN);

@@ -112,8 +112,8 @@ public final class HourlyChartView extends View {
         double span = Math.max(1.5, maxT - minT);
 
         float padX = 16f * density;
-        float topY = 18f * density;
-        float botY = h - 14f * density;
+        float topY = 14f * density;
+        float botY = h - 12f * density;
         float usableW = Math.max(1f, w - padX * 2f);
         float usableH = Math.max(1f, botY - topY);
 
