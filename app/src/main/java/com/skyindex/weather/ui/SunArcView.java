@@ -61,8 +61,8 @@ public final class SunArcView extends View {
 
         float d = getResources().getDisplayMetrics().density;
         float padX = w * 0.06f;
-        float baseY = h - 6f * d;
-        float peakY = 7f * d;
+        float baseY = h - 5f * d;
+        float peakY = 6f * d;
         if (baseY <= peakY + 4f * d) {
             baseY = h * 0.84f;
             peakY = h * 0.14f;

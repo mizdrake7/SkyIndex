@@ -497,6 +497,15 @@ public final class WeatherModels {
         return (e * 216.68) / tK;
     }
 
+    public static double computeVpdKpa(double tempC, int humidityPercent) {
+        if (Double.isNaN(tempC) || humidityPercent < 0 || humidityPercent > 100) {
+            return Double.NaN;
+        }
+        double es = 0.6108 * Math.exp((17.27 * tempC) / (tempC + 237.3));
+        double ea = es * (humidityPercent / 100.0);
+        return Math.max(0.0, es - ea);
+    }
+
     public static String capeCategory(double cape) {
         if (Double.isNaN(cape) || cape < 0) return "";
         if (cape < 300.0) return "Stable";

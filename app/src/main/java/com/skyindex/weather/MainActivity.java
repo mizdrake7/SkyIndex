@@ -610,7 +610,7 @@ public class MainActivity extends Activity {
         // 3. WEATHER DETAILS ON TOP (Current Date Data First!)
         addSectionHeader("Weather details");
         LinearLayout detailsCard = makeCard(theme.cardBg);
-        detailsCard.setPadding(dp(12), dp(10), dp(12), dp(10));
+        detailsCard.setPadding(dp(12), dp(12), dp(12), dp(12));
 
         String windVal = WeatherModels.formatWind(cw.windSpeedKmh, windUnit);
         if (!Double.isNaN(cw.windSpeedKmh) && cw.windDirectionDeg >= 0) {
@@ -666,36 +666,23 @@ public class MainActivity extends Activity {
         }
 
         // Row 1: Humidity + Wind (with Compass Dial)
-        LinearLayout row1 = new LinearLayout(this);
-        row1.setOrientation(LinearLayout.HORIZONTAL);
-        row1.setPadding(0, dp(2), 0, dp(6));
-        row1.addView(makeMetricTile("Humidity", humVal, humSub, null),
-                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-        row1.addView(makeSpacer(dp(10)));
-
+        LinearLayout humTile = makeMetricTile("Humidity", humVal, humSub, null);
         LinearLayout windTile = makeMetricTile("Wind", windVal, windSub,
                 new WindCompassView(this, cw.windDirectionDeg, theme.divider));
-        row1.addView(windTile, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-        detailsCard.addView(row1);
+        detailsCard.addView(makeTwoTileRow(humTile, windTile, 8));
 
         // Row 2: UV Index (with spectrum gauge) + Visibility
-        LinearLayout row2 = new LinearLayout(this);
-        row2.setOrientation(LinearLayout.HORIZONTAL);
-        row2.setPadding(0, dp(2), 0, dp(6));
         float uvFrac = Double.isNaN(cw.uvIndex) ? 0f : (float) Math.min(1.0, cw.uvIndex / 11.0);
         LevelBarView uvBar = new LevelBarView(this, uvFrac, new int[]{0xFF34D399, 0xFFFACC15, 0xFFFB923C, 0xFFEF4444, 0xFFC084FC}, theme.tileBg);
         LinearLayout uvTile = makeMetricTile("UV index", uvVal, uvSub, null);
         LinearLayout.LayoutParams uvBarLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(10));
         uvBarLp.topMargin = dp(4);
         uvTile.addView(uvBar, uvBarLp);
-        row2.addView(uvTile, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-        row2.addView(makeSpacer(dp(10)));
-        row2.addView(makeMetricTile("Visibility", visVal, visSub, null),
-                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-        detailsCard.addView(row2);
+        LinearLayout visTile = makeMetricTile("Visibility", visVal, visSub, null);
+        detailsCard.addView(makeTwoTileRow(uvTile, visTile, 8));
 
         // Row 3: Pressure + Cloud Cover
-        addMetricRow(detailsCard, "Surface pressure", pressVal, pressSub, "Cloud cover", cloudVal, cloudSub);
+        addMetricRow(detailsCard, "Surface pressure", pressVal, pressSub, "Cloud cover", cloudVal, cloudSub, 8);
 
         // Row 4: Rain now + Moon Phase (tap for full Astronomy summary)
         String dateForMoon = !TextUtils.isEmpty(cw.localTimeIso) ? cw.localTimeIso
@@ -711,12 +698,7 @@ public class MainActivity extends Activity {
                 use12Hour
         );
 
-        LinearLayout row4 = new LinearLayout(this);
-        row4.setOrientation(LinearLayout.HORIZONTAL);
-        row4.setPadding(0, dp(2), 0, dp(2));
-        row4.addView(makeMetricTile("Rain now", rainVal, rainSub, null),
-                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-        row4.addView(makeSpacer(dp(10)));
+        LinearLayout rainTile = makeMetricTile("Rain now", rainVal, rainSub, null);
         String moonSub = String.format(Locale.US, "%d%% lit · Day %.0f", moon.illuminationPercent, moon.lunarAgeDays);
         LinearLayout moonTile = makeMetricTile(
                 "Moon phase",
@@ -725,25 +707,27 @@ public class MainActivity extends Activity {
                 new MoonPhaseView(this, moon.phaseFraction)
         );
         moonTile.setOnClickListener(v -> showAstronomyDialog(moon, solar, cw, aq));
-        row4.addView(moonTile, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-        detailsCard.addView(row4);
+        detailsCard.addView(makeTwoTileRow(rainTile, moonTile, 0));
 
-        // Daylight Sun Arc — clean v1.4 layout with tight top spacing above text & graph
+        // Daylight Sun Arc — tight padding and crisp header alignment
         float sunProgress = computeSunProgress(cw.localTimeIso, cw.sunriseIso, cw.sunsetIso);
         if (sunProgress >= 0f) {
             LinearLayout arcBox = new LinearLayout(this);
             arcBox.setOrientation(LinearLayout.VERTICAL);
-            arcBox.setPadding(dp(12), dp(6), dp(12), dp(8));
+            arcBox.setPadding(dp(12), dp(8), dp(12), dp(8));
             arcBox.setBackground(makeRoundedBg(theme.tileBg, 16));
             LinearLayout.LayoutParams abLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            abLp.topMargin = dp(4);
+            abLp.topMargin = dp(8);
 
             LinearLayout arcHeader = new LinearLayout(this);
             arcHeader.setOrientation(LinearLayout.HORIZONTAL);
             arcHeader.setGravity(Gravity.CENTER_VERTICAL);
-            arcHeader.addView(makeText("Daylight path", 12f, theme.textSecondary, false),
-                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            TextView dlTitle = makeText("Daylight path", 12f, theme.textSecondary, false);
+            LinearLayout.LayoutParams dlTitleLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            dlTitleLp.setMarginEnd(dp(8));
+            arcHeader.addView(dlTitle, dlTitleLp);
             StringBuilder dlInfo = new StringBuilder();
             if (solar.daylightMinutes > 0) {
                 dlInfo.append(AstronomyCalculator.formatDuration(solar.daylightMinutes));
@@ -758,12 +742,16 @@ public class MainActivity extends Activity {
                 dlInfo.append(solar.remainingLabel);
             }
             if (dlInfo.length() > 0) {
-                arcHeader.addView(makeText(dlInfo.toString(), 11.5f, theme.accentText, false));
+                TextView dlInfoTv = makeText(dlInfo.toString(), 11.5f, theme.accentText, false);
+                dlInfoTv.setGravity(Gravity.END);
+                dlInfoTv.setMaxLines(1);
+                dlInfoTv.setEllipsize(TextUtils.TruncateAt.END);
+                arcHeader.addView(dlInfoTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             }
             arcBox.addView(arcHeader);
 
             SunArcView sunArc = new SunArcView(this, sunProgress, cw.isDay, theme.isLight);
-            arcBox.addView(sunArc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)));
+            arcBox.addView(sunArc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
 
             LinearLayout sunLabels = new LinearLayout(this);
             sunLabels.setOrientation(LinearLayout.HORIZONTAL);
@@ -989,12 +977,15 @@ public class MainActivity extends Activity {
                 cw.temperatureC
         );
         double absHumidity = WeatherModels.computeAbsoluteHumidityGm3(cw.temperatureC, cw.humidityPercent);
+        double vpdKpa = !Double.isNaN(cw.vpdKpa)
+                ? cw.vpdKpa
+                : WeatherModels.computeVpdKpa(cw.temperatureC, cw.humidityPercent);
         boolean hasAtmo = !Double.isNaN(cw.solarRadiationWm2) || !Double.isNaN(cw.capeJkg)
-                || !Double.isNaN(cw.vpdKpa) || !Double.isNaN(cw.elevationM) || !Double.isNaN(airDensity);
+                || !Double.isNaN(vpdKpa) || !Double.isNaN(cw.elevationM) || !Double.isNaN(airDensity);
         if (hasAtmo) {
             addSectionHeader("Atmosphere & solar");
             LinearLayout atmoCard = makeCard(theme.cardBg);
-            atmoCard.setPadding(dp(12), dp(10), dp(12), dp(10));
+            atmoCard.setPadding(dp(12), dp(12), dp(12), dp(12));
 
             String solVal = Double.isNaN(cw.solarRadiationWm2)
                     ? "—"
@@ -1006,11 +997,11 @@ public class MainActivity extends Activity {
                     : String.format(Locale.US, "%.0f J/kg", cw.capeJkg);
             String capeSub = WeatherModels.capeCategory(cw.capeJkg);
 
-            String vpdVal = Double.isNaN(cw.vpdKpa)
+            String vpdVal = Double.isNaN(vpdKpa)
                     ? (Double.isNaN(absHumidity) ? "—" : String.format(Locale.US, "%.1f g/m³", absHumidity))
-                    : String.format(Locale.US, "%.2f kPa", cw.vpdKpa);
+                    : String.format(Locale.US, "%.2f kPa", vpdKpa);
             String absHumPart = Double.isNaN(absHumidity) ? "" : String.format(Locale.US, "Abs %.1f g/m³", absHumidity);
-            String vpdSub = joinParts(" · ", WeatherModels.vpdCategory(cw.vpdKpa), absHumPart);
+            String vpdSub = joinParts(" · ", WeatherModels.vpdCategory(vpdKpa), absHumPart);
 
             String elevVal = Double.isNaN(cw.elevationM)
                     ? (Double.isNaN(airDensity) ? "—" : String.format(Locale.US, "%.2f kg/m³", airDensity))
@@ -1019,8 +1010,8 @@ public class MainActivity extends Activity {
                         : String.format(Locale.US, "%.0f m", cw.elevationM));
             String elevSub = Double.isNaN(airDensity) ? "" : String.format(Locale.US, "Air %.2f kg/m³", airDensity);
 
-            addMetricRow(atmoCard, "Solar irradiance", solVal, solSub, "Storm energy (CAPE)", capeVal, capeSub);
-            addMetricRow(atmoCard, "Dryness (VPD)", vpdVal, vpdSub, "Elevation", elevVal, elevSub);
+            addMetricRow(atmoCard, "Solar irradiance", solVal, solSub, "Storm energy (CAPE)", capeVal, capeSub, 8);
+            addMetricRow(atmoCard, "Dryness (VPD)", vpdVal, vpdSub, "Elevation", elevVal, elevSub, 0);
             rootContent.addView(atmoCard);
         }
 
@@ -1208,16 +1199,59 @@ public class MainActivity extends Activity {
     private void addMetricRow(
             LinearLayout parent,
             String label1, String val1, String sub1,
-            String label2, String val2, String sub2
+            String label2, String val2, String sub2,
+            int bottomPadDp
     ) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(0, dp(2), 0, dp(6));
+        parent.addView(makeTwoTileRow(
+                makeMetricTile(label1, val1, sub1, null),
+                makeMetricTile(label2, val2, sub2, null),
+                bottomPadDp
+        ));
+    }
 
-        row.addView(makeMetricTile(label1, val1, sub1, null), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-        row.addView(makeSpacer(dp(10)));
-        row.addView(makeMetricTile(label2, val2, sub2, null), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-        parent.addView(row);
+    /**
+     * Two equal-width columns that measure naturally as WRAP_CONTENT and equalize
+     * height to the taller tile (avoiding LinearLayout's MATCH_PARENT-in-WRAP_CONTENT collapse).
+     */
+    private LinearLayout makeTwoTileRow(View leftTile, View rightTile, int bottomPadDp) {
+        LinearLayout row = new LinearLayout(this) {
+            @Override
+            protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+                if (getChildCount() != 2) return;
+                View c0 = getChildAt(0);
+                View c1 = getChildAt(1);
+                int h0 = c0.getMeasuredHeight();
+                int h1 = c1.getMeasuredHeight();
+                int maxH = Math.max(h0, h1);
+                if (maxH <= 0) return;
+                if (h0 != maxH) {
+                    c0.measure(
+                            MeasureSpec.makeMeasureSpec(c0.getMeasuredWidth(), MeasureSpec.EXACTLY),
+                            MeasureSpec.makeMeasureSpec(maxH, MeasureSpec.EXACTLY)
+                    );
+                }
+                if (h1 != maxH) {
+                    c1.measure(
+                            MeasureSpec.makeMeasureSpec(c1.getMeasuredWidth(), MeasureSpec.EXACTLY),
+                            MeasureSpec.makeMeasureSpec(maxH, MeasureSpec.EXACTLY)
+                    );
+                }
+                setMeasuredDimension(
+                        getMeasuredWidth(),
+                        resolveSize(Math.max(getSuggestedMinimumHeight(), maxH + getPaddingTop() + getPaddingBottom()), heightMeasureSpec)
+                );
+            }
+        };
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setBaselineAligned(false);
+        row.setPadding(0, 0, 0, dp(bottomPadDp));
+        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lp1.setMarginEnd(dp(10));
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        row.addView(leftTile, lp1);
+        row.addView(rightTile, lp2);
+        return row;
     }
 
     private LinearLayout makeMetricTile(String label, String value, String sub, View accessory) {
@@ -1252,12 +1286,6 @@ public class MainActivity extends Activity {
             tile.addView(subTv);
         }
         return tile;
-    }
-
-    private View makeSpacer(int widthPx) {
-        View v = new View(this);
-        v.setLayoutParams(new LinearLayout.LayoutParams(widthPx, 1));
-        return v;
     }
 
     private float computeSunProgress(String nowIso, String sunriseIso, String sunsetIso) {
