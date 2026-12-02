@@ -66,6 +66,8 @@ import com.skyindex.weather.ui.AnimatedWeatherHeroView;
 import com.skyindex.weather.ui.HourlyChartView;
 import com.skyindex.weather.ui.HourlyChartView.ChartMode;
 import com.skyindex.weather.ui.LevelBarView;
+import com.skyindex.weather.ui.MetricGlyphView;
+import com.skyindex.weather.ui.MetricGlyphView.Kind;
 import com.skyindex.weather.ui.MinutelyRainView;
 import com.skyindex.weather.ui.MonetTheme;
 import com.skyindex.weather.ui.MonetTheme.ThemeMode;
@@ -681,23 +683,35 @@ public class MainActivity extends Activity {
         }
 
         // Row 1: Humidity + Wind (with Compass Dial)
-        LinearLayout humTile = makeMetricTile("Humidity", humVal, humSub, null);
+        float humFrac = cw.humidityPercent >= 0 ? (cw.humidityPercent / 100f) : -1f;
+        LinearLayout humTile = makeMetricTile("Humidity", humVal, humSub,
+                new MetricGlyphView(this, Kind.HUMIDITY, humFrac, theme.isLight, theme.divider));
         LinearLayout windTile = makeMetricTile("Wind", windVal, windSub,
                 new WindCompassView(this, cw.windDirectionDeg, theme.divider));
         detailsCard.addView(makeTwoTileRow(humTile, windTile, 8));
 
-        // Row 2: UV Index (with spectrum gauge) + Visibility
+        // Row 2: UV Index (with sun glyph + spectrum gauge) + Visibility
         float uvFrac = Double.isNaN(cw.uvIndex) ? 0f : (float) Math.min(1.0, cw.uvIndex / 11.0);
         LevelBarView uvBar = new LevelBarView(this, uvFrac, new int[]{0xFF34D399, 0xFFFACC15, 0xFFFB923C, 0xFFEF4444, 0xFFC084FC}, theme.tileBg);
-        LinearLayout uvTile = makeMetricTile("UV index", uvVal, uvSub, null);
+        LinearLayout uvTile = makeMetricTile("UV index", uvVal, uvSub,
+                new MetricGlyphView(this, Kind.UV, Double.isNaN(cw.uvIndex) ? -1f : uvFrac, theme.isLight, theme.divider));
         LinearLayout.LayoutParams uvBarLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(10));
         uvBarLp.topMargin = dp(4);
         uvTile.addView(uvBar, uvBarLp);
-        LinearLayout visTile = makeMetricTile("Visibility", visVal, visSub, null);
+        float visFrac = Double.isNaN(cw.visibilityMeters) ? -1f : (float) (cw.visibilityMeters / 15000.0);
+        LinearLayout visTile = makeMetricTile("Visibility", visVal, visSub,
+                new MetricGlyphView(this, Kind.VISIBILITY, visFrac, theme.isLight, theme.divider));
         detailsCard.addView(makeTwoTileRow(uvTile, visTile, 8));
 
         // Row 3: Pressure + Cloud Cover
-        addMetricRow(detailsCard, "Surface pressure", pressVal, pressSub, "Cloud cover", cloudVal, cloudSub, 8);
+        float pressFrac = Double.isNaN(pressRaw) ? -1f : (float) ((pressRaw - 980.0) / 60.0);
+        float cloudFrac = cw.cloudCoverPercent >= 0 ? (cw.cloudCoverPercent / 100f) : -1f;
+        addMetricRow(detailsCard,
+                "Surface pressure", pressVal, pressSub,
+                new MetricGlyphView(this, Kind.PRESSURE, pressFrac, theme.isLight, theme.divider),
+                "Cloud cover", cloudVal, cloudSub,
+                new MetricGlyphView(this, Kind.CLOUD_COVER, cloudFrac, theme.isLight, theme.divider),
+                8);
 
         // Row 4: Rain now + Moon Phase (tap for full Astronomy summary)
         String dateForMoon = !TextUtils.isEmpty(cw.localTimeIso) ? cw.localTimeIso
@@ -713,7 +727,9 @@ public class MainActivity extends Activity {
                 use12Hour
         );
 
-        LinearLayout rainTile = makeMetricTile("Rain now", rainVal, rainSub, null);
+        float rainFrac = Double.isNaN(cw.precipitationMm) ? 0f : (float) Math.min(1.0, cw.precipitationMm / 2.0);
+        LinearLayout rainTile = makeMetricTile("Rain now", rainVal, rainSub,
+                new MetricGlyphView(this, Kind.RAIN, rainFrac, theme.isLight, theme.divider));
         String moonSub = String.format(Locale.US, "%d%% lit · Day %.0f", moon.illuminationPercent, moon.lunarAgeDays);
         LinearLayout moonTile = makeMetricTile(
                 "Moon phase",
@@ -1025,8 +1041,21 @@ public class MainActivity extends Activity {
                         : String.format(Locale.US, "%.0f m", cw.elevationM));
             String elevSub = Double.isNaN(airDensity) ? "" : String.format(Locale.US, "Air %.2f kg/m³", airDensity);
 
-            addMetricRow(atmoCard, "Solar irradiance", solVal, solSub, "Storm energy (CAPE)", capeVal, capeSub, 8);
-            addMetricRow(atmoCard, "Dryness (VPD)", vpdVal, vpdSub, "Elevation", elevVal, elevSub, 0);
+            float solFrac = Double.isNaN(cw.solarRadiationWm2) ? -1f : (float) (cw.solarRadiationWm2 / 1000.0);
+            float capeFrac = Double.isNaN(cw.capeJkg) ? -1f : (float) (cw.capeJkg / 2500.0);
+            float vpdFrac = Double.isNaN(vpdKpa) ? -1f : (float) (vpdKpa / 2.0);
+            addMetricRow(atmoCard,
+                    "Solar irradiance", solVal, solSub,
+                    new MetricGlyphView(this, Kind.SOLAR, solFrac, theme.isLight, theme.divider),
+                    "Storm energy (CAPE)", capeVal, capeSub,
+                    new MetricGlyphView(this, Kind.STORM, capeFrac, theme.isLight, theme.divider),
+                    8);
+            addMetricRow(atmoCard,
+                    "Dryness (VPD)", vpdVal, vpdSub,
+                    new MetricGlyphView(this, Kind.VPD, vpdFrac, theme.isLight, theme.divider),
+                    "Elevation", elevVal, elevSub,
+                    new MetricGlyphView(this, Kind.ELEVATION, 0.5f, theme.isLight, theme.divider),
+                    0);
             rootContent.addView(atmoCard);
         }
 
@@ -1213,13 +1242,13 @@ public class MainActivity extends Activity {
 
     private void addMetricRow(
             LinearLayout parent,
-            String label1, String val1, String sub1,
-            String label2, String val2, String sub2,
+            String label1, String val1, String sub1, View accessory1,
+            String label2, String val2, String sub2, View accessory2,
             int bottomPadDp
     ) {
         parent.addView(makeTwoTileRow(
-                makeMetricTile(label1, val1, sub1, null),
-                makeMetricTile(label2, val2, sub2, null),
+                makeMetricTile(label1, val1, sub1, accessory1),
+                makeMetricTile(label2, val2, sub2, accessory2),
                 bottomPadDp
         ));
     }
@@ -1291,7 +1320,9 @@ public class MainActivity extends Activity {
         headerRow.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         if (accessory != null) {
-            headerRow.addView(accessory, new LinearLayout.LayoutParams(dp(34), dp(34)));
+            LinearLayout.LayoutParams accLp = new LinearLayout.LayoutParams(dp(34), dp(34));
+            accLp.setMarginStart(dp(6));
+            headerRow.addView(accessory, accLp);
         }
         tile.addView(headerRow);
 
