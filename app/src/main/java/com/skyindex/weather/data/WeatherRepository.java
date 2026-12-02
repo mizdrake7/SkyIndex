@@ -328,22 +328,37 @@ public final class WeatherRepository {
             }
         }
 
-        // Air quality is non-fatal: if CAMS/AQI endpoint fails, weather still renders cleanly
+        // Air quality is non-fatal: if CAMS/AQI endpoint fails, fall back cleanly without discarding same-place cache
         String aqiRaw = null;
         JSONObject aqiObj = null;
-        try {
-            String aqiUrl = String.format(
-                    Locale.US,
-                    "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=%.5f&longitude=%.5f&current=us_aqi,european_aqi,pm2_5,pm10,ozone,nitrogen_dioxide,sulphur_dioxide,alder_pollen,birch_pollen,grass_pollen,mugwort_pollen,olive_pollen,ragweed_pollen",
-                    resolvedLoc.latitude, resolvedLoc.longitude
-            );
-            aqiRaw = httpGet(aqiUrl);
-            aqiObj = new JSONObject(aqiRaw);
-            if (aqiObj.optBoolean("error", false)) {
-                aqiObj = null;
-                aqiRaw = null;
+        String[] aqiQueries = new String[]{
+                "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=%.5f&longitude=%.5f&current=us_aqi,european_aqi,pm2_5,pm10,carbon_monoxide,nitrogen_dioxide,sulphur_dioxide,ozone,dust,aerosol_optical_depth,alder_pollen,birch_pollen,grass_pollen,mugwort_pollen,olive_pollen,ragweed_pollen&hourly=us_aqi&forecast_days=1",
+                "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=%.5f&longitude=%.5f&current=us_aqi,pm2_5,pm10,ozone,nitrogen_dioxide,alder_pollen,birch_pollen,grass_pollen,mugwort_pollen,olive_pollen,ragweed_pollen"
+        };
+        for (String tmpl : aqiQueries) {
+            try {
+                String candRaw = httpGet(String.format(Locale.US, tmpl, resolvedLoc.latitude, resolvedLoc.longitude));
+                JSONObject candObj = new JSONObject(candRaw);
+                if (!candObj.optBoolean("error", false) && candObj.optJSONObject("current") != null) {
+                    aqiRaw = candRaw;
+                    aqiObj = candObj;
+                    break;
+                }
+            } catch (Exception ignored) {
             }
-        } catch (Exception ignored) {
+        }
+        if (aqiRaw == null) {
+            PlaceLocation prevLoc = loadSavedPlace();
+            if (prevLoc != null && isSamePlace(prevLoc, resolvedLoc)) {
+                String prevAqi = prefs.getString(KEY_AQI_JSON, null);
+                if (prevAqi != null && !prevAqi.isEmpty()) {
+                    try {
+                        aqiObj = new JSONObject(prevAqi);
+                        aqiRaw = prevAqi;
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
         }
 
         long now = System.currentTimeMillis();
@@ -713,9 +728,9 @@ public final class WeatherRepository {
 
         // Parse Air Quality & Pollen
         if (aqiRoot != null) {
+            AirQuality aq = bundle.airQuality;
             JSONObject aCur = aqiRoot.optJSONObject("current");
             if (aCur != null) {
-                AirQuality aq = bundle.airQuality;
                 aq.usAqi = aCur.has("us_aqi") && !aCur.isNull("us_aqi") ? aCur.optInt("us_aqi", -1) : -1;
                 aq.euAqi = aCur.has("european_aqi") && !aCur.isNull("european_aqi") ? aCur.optInt("european_aqi", -1) : -1;
                 aq.pm25 = aCur.optDouble("pm2_5", Double.NaN);
@@ -723,12 +738,37 @@ public final class WeatherRepository {
                 aq.ozone = aCur.optDouble("ozone", Double.NaN);
                 aq.no2 = aCur.optDouble("nitrogen_dioxide", Double.NaN);
                 aq.so2 = aCur.optDouble("sulphur_dioxide", Double.NaN);
+                aq.co = aCur.optDouble("carbon_monoxide", Double.NaN);
+                aq.dust = aCur.optDouble("dust", Double.NaN);
+                aq.aod = aCur.optDouble("aerosol_optical_depth", Double.NaN);
                 aq.pollenAlder = aCur.optDouble("alder_pollen", Double.NaN);
                 aq.pollenBirch = aCur.optDouble("birch_pollen", Double.NaN);
                 aq.pollenGrass = aCur.optDouble("grass_pollen", Double.NaN);
                 aq.pollenMugwort = aCur.optDouble("mugwort_pollen", Double.NaN);
                 aq.pollenOlive = aCur.optDouble("olive_pollen", Double.NaN);
                 aq.pollenRagweed = aCur.optDouble("ragweed_pollen", Double.NaN);
+            }
+            JSONObject aHourly = aqiRoot.optJSONObject("hourly");
+            if (aHourly != null) {
+                JSONArray hUsAqi = aHourly.optJSONArray("us_aqi");
+                if (hUsAqi != null && hUsAqi.length() > 0) {
+                    int minA = Integer.MAX_VALUE;
+                    int maxA = -1;
+                    int limit = Math.min(24, hUsAqi.length());
+                    for (int i = 0; i < limit; i++) {
+                        if (!hUsAqi.isNull(i)) {
+                            int v = hUsAqi.optInt(i, -1);
+                            if (v >= 0) {
+                                if (v < minA) minA = v;
+                                if (v > maxA) maxA = v;
+                            }
+                        }
+                    }
+                    if (maxA >= 0) {
+                        aq.usAqiMinToday = minA;
+                        aq.usAqiMaxToday = maxA;
+                    }
+                }
             }
         }
 

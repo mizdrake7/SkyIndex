@@ -805,10 +805,9 @@ public class MainActivity extends Activity {
             LinearLayout aqCard = makeCard(theme.cardBg);
 
             String aqiTitle = aq.usAqi >= 0
-                    ? aq.usAqi + " US AQI" + (aq.euAqi >= 0 ? "  ·  " + aq.euAqi + " EU AQI" : "")
-                    + "  ·  " + WeatherModels.aqiCategory(aq.usAqi)
+                    ? aq.usAqi + " US AQI  ·  " + WeatherModels.aqiCategory(aq.usAqi)
                     : (aq.euAqi >= 0 ? aq.euAqi + " EU AQI" : "Air quality");
-            aqCard.addView(makeText(aqiTitle, 15.5f, WeatherModels.aqiColor(aq.usAqi), true));
+            aqCard.addView(makeText(aqiTitle, 16f, WeatherModels.aqiColor(aq.usAqi >= 0 ? aq.usAqi : aq.euAqi), true));
 
             if (aq.usAqi >= 0) {
                 float aqiFrac = Math.min(1f, aq.usAqi / 300f);
@@ -834,12 +833,48 @@ public class MainActivity extends Activity {
             if (!Double.isNaN(aq.so2)) {
                 pmLine.append("   ·   SO₂ ").append(String.format(Locale.US, "%.0f", aq.so2));
             }
-            TextView pmTv = makeText(pmLine.toString(), 13f, theme.textSecondary, false);
-            aqCard.addView(pmTv);
+            aqCard.addView(makeText(pmLine.toString(), 13f, theme.textSecondary, false));
+
+            StringBuilder extraPollutants = new StringBuilder();
+            if (aq.euAqi >= 0) {
+                extraPollutants.append("EU AQI ").append(aq.euAqi);
+            }
+            if (!Double.isNaN(aq.co)) {
+                if (extraPollutants.length() > 0) extraPollutants.append("   ·   ");
+                extraPollutants.append(String.format(Locale.US, "CO %.2f mg/m³", aq.co / 1000.0));
+            }
+            if (!Double.isNaN(aq.dust)) {
+                if (extraPollutants.length() > 0) extraPollutants.append("   ·   ");
+                extraPollutants.append(String.format(Locale.US, "Dust %.0f µg/m³", aq.dust));
+            }
+            if (!Double.isNaN(aq.aod)) {
+                if (extraPollutants.length() > 0) extraPollutants.append("   ·   ");
+                extraPollutants.append(String.format(Locale.US, "AOD %.2f", aq.aod));
+            }
+            if (extraPollutants.length() > 0) {
+                TextView extraTv = makeText(extraPollutants.toString(), 12.5f, theme.textSecondary, false);
+                extraTv.setPadding(0, dp(3), 0, 0);
+                aqCard.addView(extraTv);
+            }
+
+            String primaryPol = WeatherModels.primaryPollutantLabel(aq);
+            StringBuilder contextLine = new StringBuilder();
+            if (!TextUtils.isEmpty(primaryPol)) {
+                contextLine.append("Primary: ").append(primaryPol);
+            }
+            if (aq.usAqiMinToday >= 0 && aq.usAqiMaxToday >= aq.usAqiMinToday) {
+                if (contextLine.length() > 0) contextLine.append("   ·   ");
+                contextLine.append("Today range ").append(aq.usAqiMinToday).append("–").append(aq.usAqiMaxToday);
+            }
+            if (contextLine.length() > 0) {
+                TextView ctxTv = makeText(contextLine.toString(), 12f, theme.textSecondary, false);
+                ctxTv.setPadding(0, dp(3), 0, 0);
+                aqCard.addView(ctxTv);
+            }
 
             String advice = WeatherModels.aqiAdvice(aq.usAqi);
             if (!TextUtils.isEmpty(advice)) {
-                TextView advTv = makeText(advice, 12f, theme.accentText, false);
+                TextView advTv = makeText(advice, 12.5f, theme.accentText, false);
                 advTv.setPadding(0, dp(4), 0, 0);
                 aqCard.addView(advTv);
             }

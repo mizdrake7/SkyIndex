@@ -230,11 +230,16 @@ public final class WeatherModels {
     public static final class AirQuality {
         public int usAqi = -1;
         public int euAqi = -1;
+        public int usAqiMinToday = -1;
+        public int usAqiMaxToday = -1;
         public double pm25 = Double.NaN;
         public double pm10 = Double.NaN;
         public double ozone = Double.NaN;
         public double no2 = Double.NaN;
         public double so2 = Double.NaN;
+        public double co = Double.NaN;
+        public double dust = Double.NaN;
+        public double aod = Double.NaN;
         public double pollenAlder = Double.NaN;
         public double pollenBirch = Double.NaN;
         public double pollenGrass = Double.NaN;
@@ -244,7 +249,8 @@ public final class WeatherModels {
 
         public boolean hasData() {
             return usAqi >= 0 || euAqi >= 0 || !Double.isNaN(pm25) || !Double.isNaN(pm10)
-                    || !Double.isNaN(ozone) || !Double.isNaN(no2) || !Double.isNaN(so2);
+                    || !Double.isNaN(ozone) || !Double.isNaN(no2) || !Double.isNaN(so2)
+                    || !Double.isNaN(co) || !Double.isNaN(dust) || !Double.isNaN(aod);
         }
 
         public boolean hasPollenData() {
@@ -386,6 +392,33 @@ public final class WeatherModels {
         if (aqi <= 150) return "Sensitive groups should limit prolonged outdoor exertion.";
         if (aqi <= 200) return "Everyone should reduce heavy outdoor activity.";
         return "Avoid outdoor exertion and keep windows closed.";
+    }
+
+    public static String primaryPollutantLabel(AirQuality aq) {
+        if (aq == null) return "";
+        String bestName = "";
+        double bestRatio = 0.0;
+        if (!Double.isNaN(aq.pm25) && aq.pm25 / 15.0 > bestRatio) {
+            bestRatio = aq.pm25 / 15.0;
+            bestName = "PM₂.₅";
+        }
+        if (!Double.isNaN(aq.pm10) && aq.pm10 / 45.0 > bestRatio) {
+            bestRatio = aq.pm10 / 45.0;
+            bestName = "PM₁₀";
+        }
+        if (!Double.isNaN(aq.ozone) && aq.ozone / 100.0 > bestRatio) {
+            bestRatio = aq.ozone / 100.0;
+            bestName = "O₃";
+        }
+        if (!Double.isNaN(aq.no2) && aq.no2 / 25.0 > bestRatio) {
+            bestRatio = aq.no2 / 25.0;
+            bestName = "NO₂";
+        }
+        if (!Double.isNaN(aq.so2) && aq.so2 / 40.0 > bestRatio) {
+            bestRatio = aq.so2 / 40.0;
+            bestName = "SO₂";
+        }
+        return bestRatio > 0.25 ? bestName : "";
     }
 
     public static String uvCategory(double uv) {
