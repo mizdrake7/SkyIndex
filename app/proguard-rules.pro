@@ -1,3 +1,6 @@
 -keep class com.skyindex.weather.MainActivity { *; }
 -keep class com.skyindex.weather.WeatherWidgetProvider { *; }
+-keep class com.skyindex.weather.WeatherAlertJobService { *; }
+-keep class com.skyindex.weather.LocationHelper { *; }
+-keep class com.skyindex.weather.WeatherDialogs { *; }
 -keep class com.skyindex.weather.ui.** { *; }

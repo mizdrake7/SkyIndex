@@ -35,8 +35,8 @@
   - Identifies the **primary pollutant**, displays today's **24-hour US AQI range**, lists active **pollen counts** (Grass, Birch, Alder, Ragweed, Mugwort, Olive), and falls back to same-place cached AQI data if the air-quality endpoint is temporarily unavailable.
 - **Next 24 Hours (`HourlyChartView`)**:
   - Header badge showing the 24-hour temperature span.
-  - Interactive curve chart with 4 switchable modes: **Temp**, **Rain**, **Wind**, and **UV**.
-  - Scrollable hourly strip (`WeatherIconView`); tap any hour tile to expand inline feels-like, humidity, wind/gusts, cloud cover, rain probability/volume, UV, and freezing level details.
+  - Interactive curve chart with 4 switchable modes (**Temp**, **Rain**, **Wind**, **UV**) and touch/drag scrubbing synced bidirectionally with the hourly tile strip.
+  - Scrollable hourly strip (`WeatherIconView`); tap any hour tile or scrub the chart to inspect inline feels-like, humidity, wind/gusts, cloud cover, rain probability/volume, UV, and freezing level details.
 - **7-Day / 14-Day Forecast (`TempRangeBarView`)**:
   - Min/max temperature range bars, precipitation probability, and tap-to-expand daily details (full date, condition, rain probability & accumulation, snowfall, max wind, max UV, sunrise/sunset, daylight duration, sunshine hours, and precipitation hours).
   - Toggle inline between **7-day** and **14-day** views (14 days supported on Best Match, ECMWF IFS, and NOAA GFS; 7 days on DWD ICON).
@@ -46,16 +46,18 @@
   - **Dryness (VPD)** (`kPa`, dryness category, and computed absolute humidity in `g/m³`)
   - **Elevation** (`m` / `ft` and computed air density in `kg/m³`)
 
-### 4. Personalization, Models, Widget & Search
-- **3 Built-in Themes (`MonetTheme`)**:
-  - **Monet / Dark**: Android 12+ (`API 31+`) dynamic system palette with a dark fallback palette on older releases.
+### 4. Personalization, Models, Widget & Alerts
+- **4 Built-in Themes (`MonetTheme`)**:
+  - **System / Monet**: Automatically follows system Light/Dark mode with Android 12+ (`API 31+`) dynamic Monet colors.
+  - **Monet Dark**: Dark Monet palette (with dark fallback on older releases).
   - **AMOLED Black**: Pure `#000000` background with Monet accents on Android 12+.
   - **Light**: Clean light palette with Monet accents on Android 12+.
 - **Selectable Forecast Models**: **Best Match (Auto)**, **ECMWF IFS** (`ecmwf_ifs025`), **NOAA GFS** (`gfs_seamless`), and **DWD ICON** (`icon_seamless`), with automatic fallback to Best Match if a model rejects parameters or ranges.
 - **Granular Units & Presets**:
   - Quick `°C / °F` top-bar toggle plus full unit customization for temperature (`°C`, `°F`), wind (`km/h`, `mph`, `m/s`), precipitation (`mm`, `in`), visibility (`km`, `mi`), pressure (`hPa`, `inHg`, `mmHg`), and time format (`24-hour` / `12-hour AM/PM`).
   - One-tap **All Metric** and **All Imperial** presets.
-- **Home Screen Widget (`WeatherWidgetProvider`)**: Theme-aware widget (Dark, AMOLED, Light) displaying location, current temperature, condition, H/L, local date/time, and a tap-to-refresh button.
+- **Home Screen Widget (`WeatherWidgetProvider`)**: System/Monet-aware widget (System, Dark, AMOLED, Light) displaying location, current temperature, condition, H/L, local date/time, automatic stale-cache background refresh, and tap-to-refresh.
+- **Opt-in Weather & AQI Alerts (`WeatherAlertJobService`)**: Optional `JobScheduler`-based background checks for severe weather codes, high AQI, or imminent rain with notification cooldown deduplication.
 - **Dual Geocoding & Share**: Search via Open-Meteo Geocoding (GeoNames) with Photon (OpenStreetMap) fallback for towns, villages, and neighborhoods, reverse-geocode GPS/network coordinates, enter `latitude, longitude` directly, manage saved places, clear caches, and share plain-text weather summaries (`ACTION_SEND`).
 - **Adaptive Launcher Icon**: Custom quantized adaptive foreground artwork (`ic_weather_fg_art.png`) with adaptive background and monochrome layers (`ic_weather_bg.xml`, `ic_weather_mono.xml`).
 
@@ -63,41 +65,47 @@
 
 ## Architecture & Project Structure
 
-Sky Index uses **zero third-party libraries**—every chart, weather animation, compass, moon phase, and layout component is written directly on top of the Android framework (`android.*` and `org.json.*`), enabling fast builds and a small release APK with R8 minification and resource shrinking enabled.
+Sky Index uses **zero third-party runtime libraries**—every chart, weather animation, compass, moon phase, and layout component is written directly on top of the Android framework (`android.*` and `org.json.*`), enabling fast builds and a small release APK with R8 minification and resource shrinking enabled.
 
 ```text
-app/src/main/
-├── AndroidManifest.xml                   # Permissions, MainActivity, WeatherWidgetProvider receiver
-├── java/com/skyindex/weather/
-│   ├── MainActivity.java                 # Shell UI, dialogs, theme/unit state, location & lifecycle
-│   ├── WeatherWidgetProvider.java        # Home screen AppWidgetProvider & background refresh
-│   ├── data/
-│   │   └── WeatherRepository.java        # Open-Meteo, CAMS, GeoNames/Photon HTTP client & prefs cache
-│   ├── model/
-│   │   ├── AstronomyCalculator.java      # Pure-math lunar cycle, solar elevation, twilight & stargazing
-│   │   └── WeatherModels.java            # Domain models, units, advisories, insights & physics helpers
-│   └── ui/
-│       ├── AnimatedWeatherHeroView.java  # Choreographer-driven sky & particle backgrounds
-│       ├── AnimatedWeatherEmblemView.java# Animated hero weather emblem
-│       ├── HourlyChartView.java          # 24-hour Temp / Rain / Wind / UV curve chart
-│       ├── LevelBarView.java             # Multi-stop spectrum bar (UV & US AQI)
-│       ├── MetricGlyphView.java          # Custom instrument glyphs for detail & atmosphere tiles
-│       ├── MinutelyRainView.java         # 2-hour (8 x 15 min) precipitation bar chart
-│       ├── MonetTheme.java               # Monet / Dark, AMOLED Black, and Light theme resolver
-│       ├── MoonPhaseView.java            # Vector crescent/gibbous moon phase renderer
-│       ├── PullToRefreshLayout.java      # Custom pull-to-refresh container
-│       ├── SunArcView.java               # Sunrise-to-sunset parabolic arc
-│       ├── TempRangeBarView.java         # Multi-day temperature span bar
-│       ├── WeatherIconView.java          # Compact vector weather icons for lists
-│       └── WindCompassView.java          # Compass dial with directional needle
-└── res/                                  # Adaptive/quantized launcher icons, widget layouts & XML configs
+app/src/
+├── main/
+│   ├── AndroidManifest.xml                   # Permissions, MainActivity, Widget receiver & JobService
+│   ├── java/com/skyindex/weather/
+│   │   ├── MainActivity.java                 # Shell UI, state coordination & lifecycle
+│   │   ├── LocationHelper.java               # Freshness-checked location queries & timeouts
+│   │   ├── WeatherDialogs.java               # Settings, search, astronomy & advisory dialogs
+│   │   ├── WeatherWidgetProvider.java        # Home screen AppWidgetProvider & auto-refresh
+│   │   ├── WeatherAlertJobService.java       # Opt-in JobScheduler severe weather & AQI alerts
+│   │   ├── data/
+│   │   │   └── WeatherRepository.java        # Parallel Open-Meteo/CAMS/Geocoding client & file cache
+│   │   ├── model/
+│   │   │   ├── AstronomyCalculator.java      # Pure-math lunar cycle, solar elevation & stargazing
+│   │   │   ├── WeatherFormatter.java         # Thread-safe formatting shared across UI, widget & tests
+│   │   │   └── WeatherModels.java            # Domain models, units, advisories & physics helpers
+│   │   └── ui/
+│   │       ├── AnimatedWeatherHeroView.java  # Choreographer-driven sky & particle backgrounds
+│   │       ├── AnimatedWeatherEmblemView.java# Animated hero weather emblem
+│   │       ├── HourlyChartView.java          # Interactive 24-hour Temp/Rain/Wind/UV scrubbing chart
+│   │       ├── LevelBarView.java             # Multi-stop spectrum bar (UV & US AQI)
+│   │       ├── MetricGlyphView.java          # Custom instrument glyphs for detail & atmosphere tiles
+│   │       ├── MinutelyRainView.java         # 2-hour (8 x 15 min) precipitation bar chart
+│   │       ├── MonetTheme.java               # System / Monet, Monet Dark, AMOLED, and Light themes
+│   │       ├── MoonPhaseView.java            # Vector crescent/gibbous moon phase renderer
+│   │       ├── PullToRefreshLayout.java      # Custom pull-to-refresh container
+│   │       ├── SunArcView.java               # Sunrise-to-sunset parabolic arc
+│   │       ├── TempRangeBarView.java         # Multi-day temperature span bar
+│   │       ├── WeatherIconView.java          # Compact vector weather icons for lists
+│   │       └── WindCompassView.java          # Compass dial with directional needle
+│   └── res/                                  # Adaptive launcher icons, widget layouts & XML configs
+└── test/java/com/skyindex/weather/           # Pure-Java JUnit 4 unit tests
 ```
 
 ### Data Sources & Permissions
 - **Forecast**: `api.open-meteo.com/v1/forecast` (Best Match, `ecmwf_ifs025`, `gfs_seamless`, `icon_seamless`)
-- **Air Quality & Pollen**: `air-quality-api.open-meteo.com/v1/air-quality` (CAMS)
+- **Air Quality & Pollen**: `air-quality-api.open-meteo.com/v1/air-quality` (CAMS, `&timezone=auto`)
 - **Geocoding & Reverse Geocoding**: `geocoding-api.open-meteo.com/v1/search` with `photon.komoot.io` fallback
-- **Permissions**: `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_COARSE_LOCATION`, `ACCESS_FINE_LOCATION`
+- **Permissions**: `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_COARSE_LOCATION`, `ACCESS_FINE_LOCATION`, `POST_NOTIFICATIONS` (optional alerts)
 - **Security**: `android:allowBackup="false"`, `android:usesCleartextTraffic="false"`, 1 MB HTTP response cap
 
 ---

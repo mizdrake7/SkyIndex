@@ -2,6 +2,7 @@ package com.skyindex.weather.data;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 
 import com.skyindex.weather.model.WeatherModels;
 import com.skyindex.weather.model.WeatherModels.AirQuality;
@@ -10,8 +11,8 @@ import com.skyindex.weather.model.WeatherModels.DailyForecast;
 import com.skyindex.weather.model.WeatherModels.HourlyPoint;
 import com.skyindex.weather.model.WeatherModels.MinutelyPoint;
 import com.skyindex.weather.model.WeatherModels.PlaceLocation;
-import com.skyindex.weather.model.WeatherModels.PressUnit;
 import com.skyindex.weather.model.WeatherModels.PrecipUnit;
+import com.skyindex.weather.model.WeatherModels.PressUnit;
 import com.skyindex.weather.model.WeatherModels.VisUnit;
 import com.skyindex.weather.model.WeatherModels.WeatherBundle;
 import com.skyindex.weather.model.WeatherModels.WeatherModel;
@@ -21,6 +22,9 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
@@ -32,10 +36,16 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Handles Open-Meteo Forecast, Open-Meteo Air Quality (CAMS), dual geocoding
- * (Open-Meteo GeoNames + Photon OpenStreetMap fallback), and local SharedPreferences caching.
+ * (Open-Meteo GeoNames + Photon OpenStreetMap fallback), and file-backed JSON caching.
  */
 public final class WeatherRepository {
 
@@ -57,11 +67,28 @@ public final class WeatherRepository {
     private static final String KEY_THEME_MODE = "theme_mode";
     private static final String KEY_WEATHER_MODEL = "weather_model";
     private static final String KEY_MODEL_LABEL = "cached_model_label";
-    private static final String KEY_PLACE_CACHE_PREFIX = "place_cache_v1_";
+    private static final String KEY_ALERTS_ENABLED = "alerts_enabled";
+    private static final String KEY_LAST_ALERT_KEY = "last_alert_key";
+    private static final String KEY_LAST_ALERT_TIME = "last_alert_time";
+    private static final String KEY_LEGACY_PLACE_CACHE_PREFIX = "place_cache_v1_";
+    private static final String KEY_SUMMARY_PREFIX = "summary_v1_";
+    private static final String CACHE_DIR_NAME = "skyindex_place_cache";
     private static final int MAX_SAVED_PLACES = 8;
 
-    private static final String USER_AGENT = "SkyIndex/1.6 (Android weather app)";
+    private static final int DEFAULT_CONNECT_TIMEOUT_MS = 12_000;
+    private static final int DEFAULT_READ_TIMEOUT_MS = 15_000;
     private static final int MAX_RESPONSE_BYTES = 1024 * 1024; // 1 MB safety cap
+
+    private static final Object FILE_LOCK = new Object();
+    private static final AtomicInteger THREAD_COUNTER = new AtomicInteger(1);
+    private static final ExecutorService NET_POOL = Executors.newFixedThreadPool(4, new ThreadFactory() {
+        @Override
+        public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "SkyIndex-Net-" + THREAD_COUNTER.getAndIncrement());
+            t.setDaemon(true);
+            return t;
+        }
+    });
 
     public static final class PlaceSummary {
         public final double temperatureC;
@@ -73,11 +100,57 @@ public final class WeatherRepository {
         }
     }
 
+    private static final class ForecastPayload {
+        final String raw;
+        final JSONObject json;
+        final String modelLabel;
+
+        ForecastPayload(String raw, JSONObject json, String modelLabel) {
+            this.raw = raw;
+            this.json = json;
+            this.modelLabel = modelLabel;
+        }
+    }
+
+    private static final class AqiPayload {
+        final String raw;
+        final JSONObject json;
+
+        AqiPayload(String raw, JSONObject json) {
+            this.raw = raw;
+            this.json = json;
+        }
+    }
+
+    private final Context appContext;
     private final SharedPreferences prefs;
+    private final File cacheDir;
+    private final String appVersionName;
+    private final String userAgent;
     private final Map<String, PlaceSummary> summaryCache = new HashMap<>();
 
     public WeatherRepository(Context context) {
-        this.prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        this.appContext = context.getApplicationContext();
+        this.prefs = this.appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        this.cacheDir = new File(this.appContext.getCacheDir(), CACHE_DIR_NAME);
+        this.appVersionName = resolveAppVersionName(this.appContext);
+        this.userAgent = "SkyIndex/" + this.appVersionName + " (Android weather app)";
+    }
+
+    public String getAppVersionName() {
+        return appVersionName;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static String resolveAppVersionName(Context context) {
+        try {
+            PackageInfo pi = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
+            if (pi != null && pi.versionName != null && !pi.versionName.trim().isEmpty()) {
+                return pi.versionName.trim();
+            }
+        } catch (Exception ignored) {
+        }
+        return "1.7";
     }
 
     public boolean isUseFahrenheit() {
@@ -150,15 +223,59 @@ public final class WeatherRepository {
         prefs.edit().putString(KEY_WEATHER_MODEL, model.name()).apply();
     }
 
+    public boolean isAlertsEnabled() {
+        return prefs.getBoolean(KEY_ALERTS_ENABLED, false);
+    }
+
+    public void setAlertsEnabled(boolean enabled) {
+        prefs.edit().putBoolean(KEY_ALERTS_ENABLED, enabled).apply();
+    }
+
+    public boolean shouldPostAlert(String alertKey, long cooldownMs) {
+        if (alertKey == null || alertKey.isEmpty()) return false;
+        String lastKey = prefs.getString(KEY_LAST_ALERT_KEY, "");
+        long lastTime = prefs.getLong(KEY_LAST_ALERT_TIME, 0L);
+        long now = System.currentTimeMillis();
+        if (alertKey.equals(lastKey) && lastTime > 0L && (now - lastTime) < cooldownMs) {
+            return false;
+        }
+        return true;
+    }
+
+    public void recordPostedAlert(String alertKey) {
+        if (alertKey == null) return;
+        prefs.edit()
+                .putString(KEY_LAST_ALERT_KEY, alertKey)
+                .putLong(KEY_LAST_ALERT_TIME, System.currentTimeMillis())
+                .apply();
+    }
+
     public void clearWeatherCache() {
-        summaryCache.clear();
+        synchronized (summaryCache) {
+            summaryCache.clear();
+        }
+        synchronized (FILE_LOCK) {
+            if (cacheDir.exists()) {
+                File[] files = cacheDir.listFiles();
+                if (files != null) {
+                    for (File f : files) {
+                        if (f != null) {
+                            //noinspection ResultOfMethodCallIgnored
+                            f.delete();
+                        }
+                    }
+                }
+            }
+        }
         SharedPreferences.Editor ed = prefs.edit();
         ed.remove(KEY_WEATHER_JSON);
         ed.remove(KEY_AQI_JSON);
         ed.remove(KEY_FETCHED_AT);
         ed.remove(KEY_MODEL_LABEL);
+        ed.remove(KEY_LAST_ALERT_KEY);
+        ed.remove(KEY_LAST_ALERT_TIME);
         for (String key : prefs.getAll().keySet()) {
-            if (key != null && key.startsWith(KEY_PLACE_CACHE_PREFIX)) {
+            if (key != null && (key.startsWith(KEY_LEGACY_PLACE_CACHE_PREFIX) || key.startsWith(KEY_SUMMARY_PREFIX))) {
                 ed.remove(key);
             }
         }
@@ -198,8 +315,16 @@ public final class WeatherRepository {
 
     public WeatherBundle loadCachedWeather() {
         PlaceLocation loc = loadSavedPlace();
+        if (loc == null) return null;
+
+        WeatherBundle fromFile = loadCachedWeatherForPlace(loc);
+        if (fromFile != null) {
+            return fromFile;
+        }
+
+        // Legacy SharedPreferences fallback + one-time migration
         String wJson = prefs.getString(KEY_WEATHER_JSON, null);
-        if (loc == null || wJson == null || wJson.isEmpty()) return null;
+        if (wJson == null || wJson.isEmpty()) return null;
         try {
             JSONObject weatherObj = new JSONObject(wJson);
             String aJson = prefs.getString(KEY_AQI_JSON, null);
@@ -208,6 +333,9 @@ public final class WeatherRepository {
             bundle.fetchedAtMillis = prefs.getLong(KEY_FETCHED_AT, 0L);
             bundle.modelLabel = prefs.getString(KEY_MODEL_LABEL, "");
             bundle.fromCache = true;
+            savePerPlaceCache(loc, wJson, aJson, bundle.fetchedAtMillis, bundle.modelLabel,
+                    bundle.current.temperatureC, bundle.current.weatherCode);
+            prefs.edit().remove(KEY_WEATHER_JSON).remove(KEY_AQI_JSON).apply();
             return bundle;
         } catch (Exception e) {
             return null;
@@ -219,61 +347,59 @@ public final class WeatherRepository {
      */
     public PlaceSummary loadCachedSummaryForPlace(PlaceLocation loc) {
         if (loc == null) return null;
-        String key = placeCacheKey(loc);
+        String sumKey = placeSummaryKey(loc);
         synchronized (summaryCache) {
-            if (summaryCache.containsKey(key)) {
-                return summaryCache.get(key);
+            if (summaryCache.containsKey(sumKey)) {
+                return summaryCache.get(sumKey);
             }
         }
-        String raw = prefs.getString(key, null);
-        if (raw != null && !raw.isEmpty()) {
+
+        // 1. Check lightweight summary in SharedPreferences
+        String rawSum = prefs.getString(sumKey, null);
+        if (rawSum != null && !rawSum.isEmpty()) {
             try {
-                JSONObject wrap = new JSONObject(raw);
+                JSONObject obj = new JSONObject(rawSum);
+                if (obj.has("tc")) {
+                    PlaceSummary summary = new PlaceSummary(
+                            obj.optDouble("tc", Double.NaN),
+                            obj.optInt("wc", 0)
+                    );
+                    synchronized (summaryCache) {
+                        summaryCache.put(sumKey, summary);
+                    }
+                    return summary;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        // 2. Check legacy heavy SharedPreferences entry and migrate if found
+        String legacyKey = legacyPlaceCacheKey(loc);
+        String legacyRaw = prefs.getString(legacyKey, null);
+        if (legacyRaw != null && !legacyRaw.isEmpty()) {
+            PlaceSummary migrated = migrateLegacyPlaceCacheEntry(loc, legacyKey, legacyRaw);
+            if (migrated != null) {
+                return migrated;
+            }
+        }
+
+        // 3. Fallback to file cache
+        String fileRaw = readTextFile(placeCacheFile(loc));
+        if (fileRaw != null && !fileRaw.isEmpty()) {
+            try {
+                JSONObject wrap = new JSONObject(fileRaw);
                 if (wrap.has("tc")) {
                     PlaceSummary summary = new PlaceSummary(
                             wrap.optDouble("tc", Double.NaN),
                             wrap.optInt("wc", 0)
                     );
+                    persistSummaryPref(sumKey, summary.temperatureC, summary.weatherCode);
                     synchronized (summaryCache) {
-                        summaryCache.put(key, summary);
+                        summaryCache.put(sumKey, summary);
                     }
                     return summary;
                 }
-                String wJson = wrap.optString("w", "");
-                if (!wJson.isEmpty()) {
-                    JSONObject cur = new JSONObject(wJson).optJSONObject("current");
-                    if (cur != null) {
-                        PlaceSummary summary = new PlaceSummary(
-                                cur.optDouble("temperature_2m", Double.NaN),
-                                cur.optInt("weather_code", 0)
-                        );
-                        synchronized (summaryCache) {
-                            summaryCache.put(key, summary);
-                        }
-                        return summary;
-                    }
-                }
             } catch (Exception ignored) {
-            }
-        }
-        PlaceLocation saved = loadSavedPlace();
-        if (saved != null && isSamePlace(saved, loc)) {
-            String wJson = prefs.getString(KEY_WEATHER_JSON, null);
-            if (wJson != null && !wJson.isEmpty()) {
-                try {
-                    JSONObject cur = new JSONObject(wJson).optJSONObject("current");
-                    if (cur != null) {
-                        PlaceSummary summary = new PlaceSummary(
-                                cur.optDouble("temperature_2m", Double.NaN),
-                                cur.optInt("weather_code", 0)
-                        );
-                        synchronized (summaryCache) {
-                            summaryCache.put(key, summary);
-                        }
-                        return summary;
-                    }
-                } catch (Exception ignored) {
-                }
             }
         }
         return null;
@@ -281,13 +407,16 @@ public final class WeatherRepository {
 
     public WeatherBundle loadCachedWeatherForPlace(PlaceLocation loc) {
         if (loc == null) return null;
-        String key = placeCacheKey(loc);
-        String raw = prefs.getString(key, null);
+        String raw = readTextFile(placeCacheFile(loc));
         if (raw == null || raw.isEmpty()) {
-            PlaceLocation saved = loadSavedPlace();
-            if (saved != null && isSamePlace(saved, loc)) {
-                return loadCachedWeather();
+            String legacyKey = legacyPlaceCacheKey(loc);
+            String legacyRaw = prefs.getString(legacyKey, null);
+            if (legacyRaw != null && !legacyRaw.isEmpty()) {
+                migrateLegacyPlaceCacheEntry(loc, legacyKey, legacyRaw);
+                raw = legacyRaw;
             }
+        }
+        if (raw == null || raw.isEmpty()) {
             return null;
         }
         try {
@@ -308,55 +437,70 @@ public final class WeatherRepository {
     }
 
     public WeatherBundle fetchWeather(PlaceLocation loc) throws IOException {
-        PlaceLocation resolvedLoc = resolvePlaceNameIfNeeded(loc);
-        WeatherModel selectedModel = getWeatherModel();
-        String usedModelLabel = selectedModel.displayName;
-        String weatherRaw;
-        JSONObject weatherObj;
+        return fetchWeather(loc, DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_READ_TIMEOUT_MS);
+    }
 
+    public WeatherBundle fetchWeather(PlaceLocation loc, int connectTimeoutMs, int readTimeoutMs) throws IOException {
+        if (loc == null) throw new IOException("Location missing");
+        final WeatherModel selectedModel = getWeatherModel();
+        final double lat = loc.latitude;
+        final double lon = loc.longitude;
+
+        final boolean needsReverseGeocode = loc.isCurrentLocation && "Current location".equals(loc.name);
+        Future<PlaceLocation> placeFuture = needsReverseGeocode
+                ? NET_POOL.submit(() -> resolvePlaceNameIfNeeded(loc, Math.min(connectTimeoutMs, 4_000), Math.min(readTimeoutMs, 5_000)))
+                : null;
+
+        Future<ForecastPayload> forecastFuture = NET_POOL.submit(
+                () -> fetchForecastPayload(lat, lon, selectedModel, connectTimeoutMs, readTimeoutMs));
+
+        Future<AqiPayload> aqiFuture = NET_POOL.submit(
+                () -> fetchAqiPayload(lat, lon, connectTimeoutMs, readTimeoutMs));
+
+        ForecastPayload forecastPayload;
         try {
-            weatherRaw = httpGet(buildForecastUrl(resolvedLoc.latitude, resolvedLoc.longitude, selectedModel));
-            weatherObj = parseWeatherJson(weatherRaw);
-        } catch (IOException modelErr) {
-            if (selectedModel != WeatherModel.AUTO) {
-                // Safe fallback to Best Match if a regional/global model rejects any parameter or range
-                weatherRaw = httpGet(buildForecastUrl(resolvedLoc.latitude, resolvedLoc.longitude, WeatherModel.AUTO));
-                weatherObj = parseWeatherJson(weatherRaw);
-                usedModelLabel = WeatherModel.AUTO.displayName;
-            } else {
-                throw modelErr;
+            forecastPayload = forecastFuture.get();
+        } catch (ExecutionException ee) {
+            Throwable cause = ee.getCause();
+            if (cause instanceof IOException) {
+                throw (IOException) cause;
             }
+            throw new IOException("Weather fetch failed", cause);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Weather fetch interrupted", ie);
         }
 
-        // Air quality is non-fatal: if CAMS/AQI endpoint fails, fall back cleanly without discarding same-place cache
-        String aqiRaw = null;
-        JSONObject aqiObj = null;
-        String[] aqiQueries = new String[]{
-                "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=%.5f&longitude=%.5f&current=us_aqi,european_aqi,pm2_5,pm10,carbon_monoxide,nitrogen_dioxide,sulphur_dioxide,ozone,dust,aerosol_optical_depth,alder_pollen,birch_pollen,grass_pollen,mugwort_pollen,olive_pollen,ragweed_pollen&hourly=us_aqi&forecast_days=1",
-                "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=%.5f&longitude=%.5f&current=us_aqi,pm2_5,pm10,ozone,nitrogen_dioxide,alder_pollen,birch_pollen,grass_pollen,mugwort_pollen,olive_pollen,ragweed_pollen"
-        };
-        for (String tmpl : aqiQueries) {
+        PlaceLocation resolvedLoc = loc;
+        if (placeFuture != null) {
             try {
-                String candRaw = httpGet(String.format(Locale.US, tmpl, resolvedLoc.latitude, resolvedLoc.longitude));
-                JSONObject candObj = new JSONObject(candRaw);
-                if (!candObj.optBoolean("error", false) && candObj.optJSONObject("current") != null) {
-                    aqiRaw = candRaw;
-                    aqiObj = candObj;
-                    break;
-                }
+                PlaceLocation candidate = placeFuture.get();
+                if (candidate != null) resolvedLoc = candidate;
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
             } catch (Exception ignored) {
             }
         }
+
+        AqiPayload aqiPayload = null;
+        try {
+            aqiPayload = aqiFuture.get();
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        } catch (Exception ignored) {
+        }
+
+        String aqiRaw = aqiPayload != null ? aqiPayload.raw : null;
+        JSONObject aqiObj = aqiPayload != null ? aqiPayload.json : null;
+
+        // Non-fatal fallback: retain previous cached AQI for the same place if endpoint fails
         if (aqiRaw == null) {
-            PlaceLocation prevLoc = loadSavedPlace();
-            if (prevLoc != null && isSamePlace(prevLoc, resolvedLoc)) {
-                String prevAqi = prefs.getString(KEY_AQI_JSON, null);
-                if (prevAqi != null && !prevAqi.isEmpty()) {
-                    try {
-                        aqiObj = new JSONObject(prevAqi);
-                        aqiRaw = prevAqi;
-                    } catch (Exception ignored) {
-                    }
+            String prevAqi = loadCachedAqiRawForPlace(resolvedLoc);
+            if (prevAqi != null && !prevAqi.isEmpty()) {
+                try {
+                    aqiObj = new JSONObject(prevAqi);
+                    aqiRaw = prevAqi;
+                } catch (Exception ignored) {
                 }
             }
         }
@@ -365,17 +509,81 @@ public final class WeatherRepository {
         savePlace(resolvedLoc);
         rememberPlace(resolvedLoc);
         prefs.edit()
-                .putString(KEY_WEATHER_JSON, weatherRaw)
-                .putString(KEY_AQI_JSON, aqiRaw != null ? aqiRaw : "")
                 .putLong(KEY_FETCHED_AT, now)
-                .putString(KEY_MODEL_LABEL, usedModelLabel)
+                .putString(KEY_MODEL_LABEL, forecastPayload.modelLabel)
+                .remove(KEY_WEATHER_JSON)
+                .remove(KEY_AQI_JSON)
                 .apply();
-        WeatherBundle bundle = parseBundle(resolvedLoc, weatherObj, aqiObj);
+
+        WeatherBundle bundle = parseBundle(resolvedLoc, forecastPayload.json, aqiObj);
         bundle.fetchedAtMillis = now;
-        bundle.modelLabel = usedModelLabel;
+        bundle.modelLabel = forecastPayload.modelLabel;
         bundle.fromCache = false;
-        savePerPlaceCache(resolvedLoc, weatherRaw, aqiRaw, now, usedModelLabel, bundle.current.temperatureC, bundle.current.weatherCode);
+        savePerPlaceCache(
+                resolvedLoc,
+                forecastPayload.raw,
+                aqiRaw,
+                now,
+                forecastPayload.modelLabel,
+                bundle.current.temperatureC,
+                bundle.current.weatherCode
+        );
         return bundle;
+    }
+
+    private ForecastPayload fetchForecastPayload(
+            double lat, double lon, WeatherModel selectedModel, int connectTimeoutMs, int readTimeoutMs
+    ) throws IOException {
+        try {
+            String raw = httpGet(buildForecastUrl(lat, lon, selectedModel), connectTimeoutMs, readTimeoutMs);
+            return new ForecastPayload(raw, parseWeatherJson(raw), selectedModel.displayName);
+        } catch (IOException modelErr) {
+            if (selectedModel != WeatherModel.AUTO) {
+                String raw = httpGet(buildForecastUrl(lat, lon, WeatherModel.AUTO), connectTimeoutMs, readTimeoutMs);
+                return new ForecastPayload(raw, parseWeatherJson(raw), WeatherModel.AUTO.displayName);
+            }
+            throw modelErr;
+        }
+    }
+
+    private AqiPayload fetchAqiPayload(double lat, double lon, int connectTimeoutMs, int readTimeoutMs) {
+        String[] aqiQueries = new String[]{
+                "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=%.5f&longitude=%.5f&timezone=auto&current=us_aqi,european_aqi,pm2_5,pm10,carbon_monoxide,nitrogen_dioxide,sulphur_dioxide,ozone,dust,aerosol_optical_depth,alder_pollen,birch_pollen,grass_pollen,mugwort_pollen,olive_pollen,ragweed_pollen&hourly=us_aqi&forecast_days=1",
+                "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=%.5f&longitude=%.5f&timezone=auto&current=us_aqi,pm2_5,pm10,ozone,nitrogen_dioxide,alder_pollen,birch_pollen,grass_pollen,mugwort_pollen,olive_pollen,ragweed_pollen"
+        };
+        for (String tmpl : aqiQueries) {
+            try {
+                String candRaw = httpGet(String.format(Locale.US, tmpl, lat, lon), connectTimeoutMs, readTimeoutMs);
+                JSONObject candObj = new JSONObject(candRaw);
+                if (!candObj.optBoolean("error", false) && candObj.optJSONObject("current") != null) {
+                    return new AqiPayload(candRaw, candObj);
+                }
+            } catch (java.net.SocketTimeoutException | java.net.UnknownHostException netErr) {
+                break;
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
+    }
+
+    private String loadCachedAqiRawForPlace(PlaceLocation loc) {
+        if (loc == null) return null;
+        String fileRaw = readTextFile(placeCacheFile(loc));
+        if (fileRaw != null && !fileRaw.isEmpty()) {
+            try {
+                String a = new JSONObject(fileRaw).optString("a", "");
+                if (!a.isEmpty()) return a;
+            } catch (Exception ignored) {
+            }
+        }
+        PlaceLocation prevLoc = loadSavedPlace();
+        if (prevLoc != null && isSamePlace(prevLoc, loc)) {
+            String prevAqi = prefs.getString(KEY_AQI_JSON, null);
+            if (prevAqi != null && !prevAqi.isEmpty()) {
+                return prevAqi;
+            }
+        }
+        return null;
     }
 
     private static String buildForecastUrl(double lat, double lon, WeatherModel model) {
@@ -414,7 +622,7 @@ public final class WeatherRepository {
         return obj;
     }
 
-    private PlaceLocation resolvePlaceNameIfNeeded(PlaceLocation loc) {
+    private PlaceLocation resolvePlaceNameIfNeeded(PlaceLocation loc, int connectTimeoutMs, int readTimeoutMs) {
         if (loc == null || !loc.isCurrentLocation || !"Current location".equals(loc.name)) {
             return loc;
         }
@@ -424,7 +632,7 @@ public final class WeatherRepository {
                     "https://photon.komoot.io/reverse?lon=%.5f&lat=%.5f",
                     loc.longitude, loc.latitude
             );
-            String raw = httpGet(url, 4_000, 5_000);
+            String raw = httpGet(url, connectTimeoutMs, readTimeoutMs);
             JSONObject obj = new JSONObject(raw);
             JSONArray features = obj.optJSONArray("features");
             if (features != null && features.length() > 0) {
@@ -597,15 +805,14 @@ public final class WeatherRepository {
                 }
                 if (pressArr != null && startIdx < pressArr.length()) {
                     double pNow = pressArr.optDouble(startIdx, Double.NaN);
-                    double pRef = Double.NaN;
                     if (startIdx >= 3) {
-                        pRef = pressArr.optDouble(startIdx - 3, Double.NaN);
+                        double pRef = pressArr.optDouble(startIdx - 3, Double.NaN);
                         if (!Double.isNaN(pNow) && !Double.isNaN(pRef)) {
                             double diff = pNow - pRef;
                             cw.pressureTrend = diff >= 1.0 ? "Rising" : (diff <= -1.0 ? "Falling" : "Steady");
                         }
                     } else if (startIdx + 3 < pressArr.length()) {
-                        pRef = pressArr.optDouble(startIdx + 3, Double.NaN);
+                        double pRef = pressArr.optDouble(startIdx + 3, Double.NaN);
                         if (!Double.isNaN(pNow) && !Double.isNaN(pRef)) {
                             double diff = pRef - pNow;
                             cw.pressureTrend = diff >= 1.0 ? "Rising" : (diff <= -1.0 ? "Falling" : "Steady");
@@ -662,7 +869,7 @@ public final class WeatherRepository {
             }
         }
 
-        // Parse 7-day forecast (skipping yesterday if past_days=1 is present)
+        // Parse daily forecast (skipping yesterday if past_days=1 is present)
         JSONObject daily = root.optJSONObject("daily");
         if (daily != null) {
             JSONArray dates = daily.optJSONArray("time");
@@ -726,7 +933,7 @@ public final class WeatherRepository {
             }
         }
 
-        // Parse Air Quality & Pollen
+        // Parse Air Quality & Pollen (aligned to local calendar day)
         if (aqiRoot != null) {
             AirQuality aq = bundle.airQuality;
             JSONObject aCur = aqiRoot.optJSONObject("current");
@@ -751,16 +958,35 @@ public final class WeatherRepository {
             JSONObject aHourly = aqiRoot.optJSONObject("hourly");
             if (aHourly != null) {
                 JSONArray hUsAqi = aHourly.optJSONArray("us_aqi");
+                JSONArray hTimes = aHourly.optJSONArray("time");
+                String localDatePrefix = (cw.localTimeIso != null && cw.localTimeIso.length() >= 10)
+                        ? cw.localTimeIso.substring(0, 10) : null;
                 if (hUsAqi != null && hUsAqi.length() > 0) {
                     int minA = Integer.MAX_VALUE;
                     int maxA = -1;
-                    int limit = Math.min(24, hUsAqi.length());
-                    for (int i = 0; i < limit; i++) {
-                        if (!hUsAqi.isNull(i)) {
-                            int v = hUsAqi.optInt(i, -1);
-                            if (v >= 0) {
-                                if (v < minA) minA = v;
-                                if (v > maxA) maxA = v;
+                    boolean usedPrefixMatch = false;
+                    if (localDatePrefix != null && hTimes != null && hTimes.length() == hUsAqi.length()) {
+                        for (int i = 0; i < hUsAqi.length(); i++) {
+                            if (!hTimes.optString(i, "").startsWith(localDatePrefix)) continue;
+                            usedPrefixMatch = true;
+                            if (!hUsAqi.isNull(i)) {
+                                int v = hUsAqi.optInt(i, -1);
+                                if (v >= 0) {
+                                    if (v < minA) minA = v;
+                                    if (v > maxA) maxA = v;
+                                }
+                            }
+                        }
+                    }
+                    if (!usedPrefixMatch) {
+                        int limit = Math.min(24, hUsAqi.length());
+                        for (int i = 0; i < limit; i++) {
+                            if (!hUsAqi.isNull(i)) {
+                                int v = hUsAqi.optInt(i, -1);
+                                if (v >= 0) {
+                                    if (v < minA) minA = v;
+                                    if (v > maxA) maxA = v;
+                                }
                             }
                         }
                     }
@@ -776,7 +1002,7 @@ public final class WeatherRepository {
     }
 
     private String httpGet(String urlStr) throws IOException {
-        return httpGet(urlStr, 12_000, 15_000);
+        return httpGet(urlStr, DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_READ_TIMEOUT_MS);
     }
 
     private String httpGet(String urlStr, int connectTimeoutMs, int readTimeoutMs) throws IOException {
@@ -787,7 +1013,7 @@ public final class WeatherRepository {
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(connectTimeoutMs);
             conn.setReadTimeout(readTimeoutMs);
-            conn.setRequestProperty("User-Agent", USER_AGENT);
+            conn.setRequestProperty("User-Agent", userAgent);
             conn.setRequestProperty("Accept", "application/json");
 
             int code = conn.getResponseCode();
@@ -830,19 +1056,71 @@ public final class WeatherRepository {
         return Math.abs(a.latitude - b.latitude) < 0.01 && Math.abs(a.longitude - b.longitude) < 0.01;
     }
 
-    private static String placeCacheKey(PlaceLocation loc) {
-        return String.format(Locale.US, "%s%.2f_%.2f", KEY_PLACE_CACHE_PREFIX, loc.latitude, loc.longitude);
+    private static String legacyPlaceCacheKey(PlaceLocation loc) {
+        return String.format(Locale.US, "%s%.2f_%.2f", KEY_LEGACY_PLACE_CACHE_PREFIX, loc.latitude, loc.longitude);
+    }
+
+    private static String placeSummaryKey(PlaceLocation loc) {
+        return String.format(Locale.US, "%s%.2f_%.2f", KEY_SUMMARY_PREFIX, loc.latitude, loc.longitude);
+    }
+
+    private File placeCacheFile(PlaceLocation loc) {
+        String rawName = String.format(Locale.US, "place_%.2f_%.2f.json", loc.latitude, loc.longitude);
+        String safe = rawName.replaceAll("[^a-zA-Z0-9._-]", "_");
+        return new File(cacheDir, safe);
+    }
+
+    private PlaceSummary migrateLegacyPlaceCacheEntry(PlaceLocation loc, String legacyKey, String legacyRaw) {
+        try {
+            JSONObject wrap = new JSONObject(legacyRaw);
+            String wJson = wrap.optString("w", "");
+            double tc = wrap.has("tc") ? wrap.optDouble("tc", Double.NaN) : Double.NaN;
+            int wc = wrap.optInt("wc", 0);
+            if (Double.isNaN(tc) && !wJson.isEmpty()) {
+                JSONObject cur = new JSONObject(wJson).optJSONObject("current");
+                if (cur != null) {
+                    tc = cur.optDouble("temperature_2m", Double.NaN);
+                    wc = cur.optInt("weather_code", 0);
+                }
+            }
+            writeTextFileAtomic(placeCacheFile(loc), legacyRaw);
+            String sumKey = placeSummaryKey(loc);
+            if (!Double.isNaN(tc)) {
+                persistSummaryPref(sumKey, tc, wc);
+                PlaceSummary summary = new PlaceSummary(tc, wc);
+                synchronized (summaryCache) {
+                    summaryCache.put(sumKey, summary);
+                }
+                prefs.edit().remove(legacyKey).apply();
+                return summary;
+            }
+            prefs.edit().remove(legacyKey).apply();
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private void persistSummaryPref(String sumKey, double tempC, int weatherCode) {
+        if (Double.isNaN(tempC)) return;
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("tc", tempC);
+            obj.put("wc", weatherCode);
+            prefs.edit().putString(sumKey, obj.toString()).apply();
+        } catch (Exception ignored) {
+        }
     }
 
     private void savePerPlaceCache(
             PlaceLocation loc, String weatherRaw, String aqiRaw,
             long fetchedAt, String modelLabel, double tempC, int weatherCode
     ) {
-        String key = placeCacheKey(loc);
+        String sumKey = placeSummaryKey(loc);
         if (!Double.isNaN(tempC)) {
             synchronized (summaryCache) {
-                summaryCache.put(key, new PlaceSummary(tempC, weatherCode));
+                summaryCache.put(sumKey, new PlaceSummary(tempC, weatherCode));
             }
+            persistSummaryPref(sumKey, tempC, weatherCode);
         }
         try {
             JSONObject wrap = new JSONObject();
@@ -854,9 +1132,80 @@ public final class WeatherRepository {
                 wrap.put("tc", tempC);
                 wrap.put("wc", weatherCode);
             }
-            prefs.edit().putString(key, wrap.toString()).apply();
+            writeTextFileAtomic(placeCacheFile(loc), wrap.toString());
+            prefs.edit().remove(legacyPlaceCacheKey(loc)).apply();
         } catch (Exception ignored) {
         }
+    }
+
+    private void writeTextFileAtomic(File target, String content) {
+        if (target == null || content == null) return;
+        synchronized (FILE_LOCK) {
+            if (!cacheDir.exists() && !cacheDir.mkdirs() && !cacheDir.exists()) {
+                return;
+            }
+            File tmp = new File(cacheDir, target.getName() + ".tmp");
+            try (FileOutputStream fos = new FileOutputStream(tmp, false)) {
+                fos.write(content.getBytes(StandardCharsets.UTF_8));
+                fos.getFD().sync();
+            } catch (Exception e) {
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+                return;
+            }
+            if (!tmp.renameTo(target)) {
+                if (target.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    target.delete();
+                }
+                if (!tmp.renameTo(target)) {
+                    //noinspection ResultOfMethodCallIgnored
+                    tmp.delete();
+                }
+            }
+        }
+    }
+
+    private String readTextFile(File target) {
+        if (target == null) return null;
+        synchronized (FILE_LOCK) {
+            if (!target.exists() || !target.isFile()) return null;
+            try (FileInputStream fis = new FileInputStream(target);
+                 ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                byte[] buf = new byte[4096];
+                int total = 0;
+                int n;
+                while ((n = fis.read(buf)) != -1) {
+                    total += n;
+                    if (total > MAX_RESPONSE_BYTES * 2) {
+                        return null;
+                    }
+                    out.write(buf, 0, n);
+                }
+                return out.toString(StandardCharsets.UTF_8.name());
+            } catch (Exception e) {
+                return null;
+            }
+        }
+    }
+
+    private void deletePlaceCache(PlaceLocation loc) {
+        if (loc == null) return;
+        String sumKey = placeSummaryKey(loc);
+        synchronized (summaryCache) {
+            summaryCache.remove(sumKey);
+        }
+        synchronized (FILE_LOCK) {
+            File f = placeCacheFile(loc);
+            if (f.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                f.delete();
+            }
+        }
+        prefs.edit()
+                .remove(sumKey)
+                .remove(legacyPlaceCacheKey(loc))
+                .apply();
     }
 
     public List<PlaceLocation> getRecentPlaces() {
@@ -892,7 +1241,7 @@ public final class WeatherRepository {
                     if (updated.size() < MAX_SAVED_PLACES) {
                         updated.add(p);
                     } else {
-                        prefs.edit().remove(placeCacheKey(p)).apply();
+                        deletePlaceCache(p);
                     }
                 }
             }
@@ -911,7 +1260,7 @@ public final class WeatherRepository {
                 while (updated.size() > MAX_SAVED_PLACES) {
                     int dropIdx = (updated.size() > 1 && updated.get(0).isCurrentLocation) ? 1 : 0;
                     PlaceLocation dropped = updated.remove(dropIdx);
-                    prefs.edit().remove(placeCacheKey(dropped)).apply();
+                    deletePlaceCache(dropped);
                 }
             }
         }
@@ -927,11 +1276,7 @@ public final class WeatherRepository {
                 updated.add(p);
             }
         }
-        String key = placeCacheKey(loc);
-        synchronized (summaryCache) {
-            summaryCache.remove(key);
-        }
-        prefs.edit().remove(key).apply();
+        deletePlaceCache(loc);
         saveRecentPlacesList(updated);
     }
 

@@ -33,6 +33,8 @@ public final class MoonPhaseView extends View {
         ringPaint.setStyle(Paint.Style.STROKE);
         ringPaint.setStrokeWidth(1.2f * d);
         ringPaint.setColor(0x44FFFFFF);
+        int illum = (int) Math.round((1.0 - Math.cos(this.phaseFraction * 2.0 * Math.PI)) * 50.0);
+        setContentDescription("Moon phase diagram, " + illum + " percent illuminated");
     }
 
     @Override

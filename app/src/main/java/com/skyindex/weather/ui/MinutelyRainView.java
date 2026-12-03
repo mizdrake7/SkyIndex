@@ -31,6 +31,7 @@ public final class MinutelyRainView extends View {
         labelPaint.setTextSize(10f * density);
         labelPaint.setTextAlign(Paint.Align.CENTER);
         labelPaint.setColor(0xFF9EB3C8);
+        setContentDescription("2-hour precipitation intensity bar chart");
     }
 
     public void setData(List<MinutelyPoint> minutely, int labelColor) {

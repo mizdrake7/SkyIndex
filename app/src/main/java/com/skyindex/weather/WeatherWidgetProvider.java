@@ -12,44 +12,30 @@ import android.net.NetworkCapabilities;
 import android.widget.RemoteViews;
 
 import com.skyindex.weather.data.WeatherRepository;
+import com.skyindex.weather.model.WeatherFormatter;
 import com.skyindex.weather.model.WeatherModels;
 import com.skyindex.weather.model.WeatherModels.CurrentWeather;
 import com.skyindex.weather.model.WeatherModels.PlaceLocation;
 import com.skyindex.weather.model.WeatherModels.WeatherBundle;
+import com.skyindex.weather.ui.MonetTheme;
 import com.skyindex.weather.ui.MonetTheme.ThemeMode;
 
-import java.text.SimpleDateFormat;
-import java.util.Date;
-import java.util.Locale;
-
 /**
- * Lightweight home screen widget displaying cached weather, date/time, and tap-to-refresh.
+ * Lightweight home screen widget displaying cached weather, date/time, system/Monet theming,
+ * stale-aware scheduled refreshes, and tap-to-refresh.
  */
 public final class WeatherWidgetProvider extends AppWidgetProvider {
 
     public static final String ACTION_WIDGET_REFRESH = "com.skyindex.weather.ACTION_WIDGET_REFRESH";
+    private static final long WIDGET_STALE_MS = 30L * 60L * 1000L;
+    private static final int WIDGET_CONNECT_TIMEOUT_MS = 3_500;
+    private static final int WIDGET_READ_TIMEOUT_MS = 4_000;
 
     @Override
     public void onReceive(Context context, Intent intent) {
         super.onReceive(context, intent);
         if (intent != null && ACTION_WIDGET_REFRESH.equals(intent.getAction())) {
-            final PendingResult pendingResult = goAsync();
-            final Context appCtx = context.getApplicationContext();
-            new Thread(() -> {
-                try {
-                    if (hasInternet(appCtx)) {
-                        WeatherRepository repo = new WeatherRepository(appCtx);
-                        PlaceLocation saved = repo.loadSavedPlace();
-                        if (saved != null) {
-                            repo.fetchWeather(saved);
-                        }
-                    }
-                    updateAllWidgets(appCtx);
-                } catch (Exception ignored) {
-                } finally {
-                    pendingResult.finish();
-                }
-            }).start();
+            refreshAsync(context);
         }
     }
 
@@ -59,6 +45,48 @@ public final class WeatherWidgetProvider extends AppWidgetProvider {
         for (int appWidgetId : appWidgetIds) {
             updateWidget(context, appWidgetManager, appWidgetId);
         }
+
+        try {
+            WeatherRepository repo = new WeatherRepository(context);
+            WeatherBundle cached = repo.loadCachedWeather();
+            PlaceLocation saved = repo.loadSavedPlace();
+            boolean isStale = (cached == null) || cached.fetchedAtMillis <= 0L
+                    || (System.currentTimeMillis() - cached.fetchedAtMillis) >= WIDGET_STALE_MS;
+            if (isStale && saved != null && hasInternet(context)) {
+                refreshAsync(context);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void refreshAsync(Context context) {
+        PendingResult pr = null;
+        try {
+            pr = goAsync();
+        } catch (Exception ignored) {
+        }
+        final PendingResult pendingResult = pr;
+        final Context appCtx = context.getApplicationContext();
+        new Thread(() -> {
+            try {
+                if (hasInternet(appCtx)) {
+                    WeatherRepository repo = new WeatherRepository(appCtx);
+                    PlaceLocation saved = repo.loadSavedPlace();
+                    if (saved != null) {
+                        repo.fetchWeather(saved, WIDGET_CONNECT_TIMEOUT_MS, WIDGET_READ_TIMEOUT_MS);
+                    }
+                }
+                updateAllWidgets(appCtx);
+            } catch (Exception ignored) {
+            } finally {
+                if (pendingResult != null) {
+                    try {
+                        pendingResult.finish();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }, "SkyIndex-WidgetRefresh").start();
     }
 
     public static void updateAllWidgets(Context context) {
@@ -105,21 +133,21 @@ public final class WeatherWidgetProvider extends AppWidgetProvider {
             boolean useF = repo.isUseFahrenheit();
             boolean use12h = repo.isUse12Hour();
             ThemeMode mode = repo.getThemeMode();
+            MonetTheme theme = MonetTheme.resolve(context, mode);
 
-            int bgRes = R.drawable.widget_bg;
-            int primaryCol = 0xFFFFFFFF;
-            int secCol = 0xFF9EB3C8;
-            int accentCol = 0xFFA8E9C8;
-            int hlCol = 0xFFD0DFEE;
+            int bgRes;
             if (mode == ThemeMode.AMOLED) {
                 bgRes = R.drawable.widget_bg_amoled;
-            } else if (mode == ThemeMode.LIGHT) {
+            } else if (theme.isLight) {
                 bgRes = R.drawable.widget_bg_light;
-                primaryCol = 0xFF0F172A;
-                secCol = 0xFF475569;
-                accentCol = 0xFF135544;
-                hlCol = 0xFF334155;
+            } else {
+                bgRes = R.drawable.widget_bg;
             }
+            int primaryCol = theme.textPrimary;
+            int secCol = theme.textSecondary;
+            int accentCol = theme.accentText;
+            int hlCol = theme.isLight ? 0xFF334155 : 0xFFD0DFEE;
+
             views.setInt(R.id.widget_root, "setBackgroundResource", bgRes);
             views.setTextColor(R.id.widget_location, primaryCol);
             views.setTextColor(R.id.widget_temp, primaryCol);
@@ -132,14 +160,16 @@ public final class WeatherWidgetProvider extends AppWidgetProvider {
                 CurrentWeather cw = bundle.current;
                 views.setTextViewText(R.id.widget_location, bundle.location.name);
                 views.setTextViewText(R.id.widget_condition, WeatherModels.weatherCodeLabel(cw.weatherCode));
-                views.setTextViewText(R.id.widget_temp, formatTemp(cw.temperatureC, useF));
+                views.setTextViewText(R.id.widget_temp, WeatherFormatter.formatTemp(cw.temperatureC, useF));
 
                 String hl = "";
                 if (!Double.isNaN(cw.todayMaxC) && !Double.isNaN(cw.todayMinC)) {
-                    hl = "H " + formatTemp(cw.todayMaxC, useF) + "  L " + formatTemp(cw.todayMinC, useF);
+                    hl = "H " + WeatherFormatter.formatTemp(cw.todayMaxC, useF)
+                            + "  L " + WeatherFormatter.formatTemp(cw.todayMinC, useF);
                 }
                 views.setTextViewText(R.id.widget_hl, hl);
-                views.setTextViewText(R.id.widget_meta, formatDateTime(cw.localTimeIso, bundle.fetchedAtMillis, use12h));
+                views.setTextViewText(R.id.widget_meta,
+                        WeatherFormatter.formatDateTime(cw.localTimeIso, bundle.fetchedAtMillis, use12h));
             } else {
                 views.setTextViewText(R.id.widget_location, "Sky Index");
                 views.setTextViewText(R.id.widget_condition, "Tap to load weather");
@@ -164,29 +194,5 @@ public final class WeatherWidgetProvider extends AppWidgetProvider {
         } catch (Exception e) {
             return true;
         }
-    }
-
-    private static String formatTemp(double tempC, boolean useF) {
-        if (Double.isNaN(tempC)) return "—";
-        double v = useF ? (tempC * 9.0 / 5.0 + 32.0) : tempC;
-        return Math.round(v) + "°";
-    }
-
-    private static String formatDateTime(String iso, long fallbackMillis, boolean use12h) {
-        String timePattern = use12h ? "h:mm a" : "HH:mm";
-        if (iso != null && iso.length() >= 16) {
-            try {
-                SimpleDateFormat in = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.US);
-                Date d = in.parse(iso.substring(0, 16));
-                if (d != null) {
-                    return new SimpleDateFormat("EEE, MMM d · " + timePattern, Locale.ENGLISH).format(d);
-                }
-            } catch (Exception ignored) {
-            }
-        }
-        if (fallbackMillis > 0L) {
-            return new SimpleDateFormat("EEE, MMM d · " + timePattern, Locale.ENGLISH).format(new Date(fallbackMillis));
-        }
-        return "";
     }
 }

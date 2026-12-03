@@ -1,15 +1,18 @@
 package com.skyindex.weather.ui;
 
 import android.content.Context;
+import android.content.res.Configuration;
 import android.os.Build;
 
 /**
- * Zero-dependency theme resolver supporting Monet / Dark, Pure AMOLED Black (#000000), and Light modes.
+ * Zero-dependency theme resolver supporting System-following Monet, Monet Dark,
+ * Pure AMOLED Black (#000000), and Light modes.
  */
 public final class MonetTheme {
 
     public enum ThemeMode {
-        AUTO("Monet / Dark"),
+        AUTO("System / Monet"),
+        DARK("Monet Dark"),
         AMOLED("AMOLED Black"),
         LIGHT("Light");
 
@@ -20,6 +23,7 @@ public final class MonetTheme {
         }
 
         public static ThemeMode fromKey(String key) {
+            if ("DARK".equalsIgnoreCase(key)) return DARK;
             if ("AMOLED".equalsIgnoreCase(key)) return AMOLED;
             if ("LIGHT".equalsIgnoreCase(key)) return LIGHT;
             return AUTO;
@@ -120,40 +124,70 @@ public final class MonetTheme {
             );
         }
 
-        if (m == ThemeMode.LIGHT) {
-            int accentBg = 0xFF1A6B57;
-            int accentText = 0xFF135544;
-            int activeTileBg = 0xFFD4E7FF;
-            boolean monetAccent = false;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                try {
-                    accentBg = context.getColor(android.R.color.system_accent1_600);
-                    accentText = context.getColor(android.R.color.system_accent1_700);
-                    activeTileBg = context.getColor(android.R.color.system_accent1_100);
-                    monetAccent = true;
-                } catch (Exception ignored) {
-                }
-            }
-            return new MonetTheme(
-                    ThemeMode.LIGHT,
-                    monetAccent,
-                    true,
-                    0xFFF2F5F9,
-                    0xFFFFFFFF,
-                    0xFFEAF0F7,
-                    activeTileBg,
-                    0xFFE1E8F0,
-                    0xFF0F172A,
-                    accentBg,
-                    accentText,
-                    0xFFE8F3EE,
-                    0xFF0F172A,
-                    0xFF475569,
-                    0x1E0F172A,
-                    0x1A0F172A
-            );
+        boolean resolveLight = (m == ThemeMode.LIGHT);
+        if (m == ThemeMode.AUTO) {
+            resolveLight = !isSystemNightMode(context);
         }
 
+        if (resolveLight) {
+            return resolveLightTheme(context, m);
+        }
+        return resolveDarkTheme(context, m);
+    }
+
+    public static boolean isSystemNightMode(Context context) {
+        if (context == null || context.getResources() == null) return true;
+        int mask = context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        return mask != Configuration.UI_MODE_NIGHT_NO;
+    }
+
+    private static MonetTheme resolveLightTheme(Context context, ThemeMode reportedMode) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                int windowBg = context.getColor(android.R.color.system_neutral1_50);
+                int cardBg = context.getColor(android.R.color.system_neutral1_10);
+                int tileBg = context.getColor(android.R.color.system_neutral2_100);
+                int activeTileBg = context.getColor(android.R.color.system_accent1_100);
+                int pillBg = withAlpha(context.getColor(android.R.color.system_neutral2_200), 0xCC);
+                int pillText = context.getColor(android.R.color.system_neutral1_900);
+                int accentBg = context.getColor(android.R.color.system_accent1_600);
+                int accentText = context.getColor(android.R.color.system_accent1_700);
+                int insightBg = withAlpha(context.getColor(android.R.color.system_accent2_100), 0xE6);
+                int textPrimary = context.getColor(android.R.color.system_neutral1_900);
+                int textSecondary = context.getColor(android.R.color.system_neutral2_700);
+                int divider = withAlpha(context.getColor(android.R.color.system_neutral2_400), 0x44);
+                return new MonetTheme(
+                        reportedMode,
+                        true,
+                        true,
+                        windowBg, cardBg, tileBg, activeTileBg,
+                        pillBg, pillText, accentBg, accentText, insightBg,
+                        textPrimary, textSecondary, divider, 0x1A0F172A
+                );
+            } catch (Exception ignored) {
+            }
+        }
+        return new MonetTheme(
+                reportedMode,
+                false,
+                true,
+                0xFFF2F5F9,
+                0xFFFFFFFF,
+                0xFFEAF0F7,
+                0xFFD4E7FF,
+                0xFFE1E8F0,
+                0xFF0F172A,
+                0xFF1A6B57,
+                0xFF135544,
+                0xFFE8F3EE,
+                0xFF0F172A,
+                0xFF475569,
+                0x1E0F172A,
+                0x1A0F172A
+        );
+    }
+
+    private static MonetTheme resolveDarkTheme(Context context, ThemeMode reportedMode) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             try {
                 int windowBg = context.getColor(android.R.color.system_neutral1_900);
@@ -168,7 +202,7 @@ public final class MonetTheme {
                 int textSecondary = context.getColor(android.R.color.system_neutral2_200);
                 int divider = withAlpha(context.getColor(android.R.color.system_neutral2_500), 0x44);
                 return new MonetTheme(
-                        ThemeMode.AUTO,
+                        reportedMode,
                         true,
                         false,
                         windowBg, cardBg, tileBg, activeTileBg,
@@ -179,7 +213,7 @@ public final class MonetTheme {
             }
         }
         return new MonetTheme(
-                ThemeMode.AUTO,
+                reportedMode,
                 false,
                 false,
                 0xFF0A101B,

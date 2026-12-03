@@ -5,9 +5,13 @@ import android.graphics.Canvas;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.RectF;
 import android.graphics.Shader;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 
+import com.skyindex.weather.model.WeatherFormatter;
 import com.skyindex.weather.model.WeatherModels;
 import com.skyindex.weather.model.WeatherModels.HourlyPoint;
 import com.skyindex.weather.model.WeatherModels.WindUnit;
@@ -17,7 +21,8 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Lightweight 24-hour curve chart supporting Temperature, Rain %, Wind, and UV Index modes.
+ * Interactive 24-hour curve chart supporting Temperature, Rain %, Wind, and UV Index modes,
+ * with tap/drag scrubbing and bidirectional hourly-strip synchronization.
  */
 public final class HourlyChartView extends View {
 
@@ -34,26 +39,42 @@ public final class HourlyChartView extends View {
         }
     }
 
+    public interface OnHourSelectedListener {
+        void onHourSelected(int index);
+    }
+
     private final List<HourlyPoint> points = new ArrayList<>();
     private ChartMode mode = ChartMode.TEMP;
     private WindUnit windUnit = WindUnit.KMH;
     private boolean useFahrenheit = false;
+    private boolean use12Hour = false;
     private int accentColor = 0xFF7DD3FC;
     private int textColor = 0xFFE2ECF7;
+    private int selectedIndex = -1;
+    private OnHourSelectedListener hourSelectedListener;
 
     private final Paint linePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint rainPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint labelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint guidePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint pillBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint pillTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path linePath = new Path();
     private final Path fillPath = new Path();
+    private final RectF pillRect = new RectF();
 
     private final float density;
+    private final int touchSlop;
+    private float downX;
+    private float downY;
+    private boolean scrubbing = false;
 
     public HourlyChartView(Context context) {
         super(context);
         density = context.getResources().getDisplayMetrics().density;
+        touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
 
         linePaint.setStyle(Paint.Style.STROKE);
         linePaint.setStrokeWidth(2.4f * density);
@@ -71,6 +92,38 @@ public final class HourlyChartView extends View {
         labelPaint.setTextSize(10.5f * density);
         labelPaint.setTextAlign(Paint.Align.CENTER);
         labelPaint.setColor(textColor);
+
+        guidePaint.setStyle(Paint.Style.STROKE);
+        guidePaint.setStrokeWidth(1.25f * density);
+        guidePaint.setColor(0x66FFFFFF);
+
+        pillBgPaint.setStyle(Paint.Style.FILL);
+        pillBgPaint.setColor(0xDD0F172A);
+
+        pillTextPaint.setTextSize(10.5f * density);
+        pillTextPaint.setTextAlign(Paint.Align.CENTER);
+        pillTextPaint.setColor(0xFFFFFFFF);
+        pillTextPaint.setFakeBoldText(true);
+
+        updateAccessibilityLabel();
+    }
+
+    public void setOnHourSelectedListener(OnHourSelectedListener listener) {
+        this.hourSelectedListener = listener;
+    }
+
+    public void setSelectedIndex(int index) {
+        int clamped = (index >= 0 && index < points.size()) ? index : -1;
+        if (this.selectedIndex != clamped) {
+            this.selectedIndex = clamped;
+            updateAccessibilityLabel();
+            invalidate();
+        }
+    }
+
+    public void setUse12Hour(boolean use12Hour) {
+        this.use12Hour = use12Hour;
+        invalidate();
     }
 
     public void setData(List<HourlyPoint> hourly, boolean useFahrenheit, int accentColor, int textColor) {
@@ -96,10 +149,31 @@ public final class HourlyChartView extends View {
         this.windUnit = windUnit != null ? windUnit : WindUnit.KMH;
         this.accentColor = accentColor;
         this.textColor = textColor;
+        if (this.selectedIndex >= points.size()) {
+            this.selectedIndex = -1;
+        }
         linePaint.setColor(modeColor());
         labelPaint.setColor(textColor);
+        guidePaint.setColor((textColor & 0x00FFFFFF) | 0x55000000);
         rebuildFillShader(getHeight());
+        updateAccessibilityLabel();
         invalidate();
+    }
+
+    private void updateAccessibilityLabel() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("24-hour ").append(mode.label).append(" chart");
+        if (selectedIndex >= 0 && selectedIndex < points.size()) {
+            HourlyPoint hp = points.get(selectedIndex);
+            double val = valueForPoint(hp);
+            String timeLbl = selectedIndex == 0 ? "Now" : WeatherFormatter.formatClock(hp.timeIso, use12Hour);
+            if (!Double.isNaN(val)) {
+                sb.append(", selected ").append(timeLbl).append(" ").append(formatPointLabel(val));
+            }
+        } else {
+            sb.append(", touch and drag to inspect hours");
+        }
+        setContentDescription(sb.toString());
     }
 
     private int modeColor() {
@@ -128,6 +202,73 @@ public final class HourlyChartView extends View {
         int topColor = (c & 0x00FFFFFF) | 0x44000000;
         int botColor = (c & 0x00FFFFFF);
         fillPaint.setShader(new LinearGradient(0f, 0f, 0f, h, topColor, botColor, Shader.TileMode.CLAMP));
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent event) {
+        int n = points.size();
+        if (n < 2) return false;
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                downX = event.getX();
+                downY = event.getY();
+                scrubbing = false;
+                return true;
+            case MotionEvent.ACTION_MOVE: {
+                float dx = event.getX() - downX;
+                float dy = event.getY() - downY;
+                if (!scrubbing) {
+                    if (Math.abs(dx) > touchSlop && Math.abs(dx) >= Math.abs(dy)) {
+                        scrubbing = true;
+                        if (getParent() != null) {
+                            getParent().requestDisallowInterceptTouchEvent(true);
+                        }
+                    } else if (Math.abs(dy) > touchSlop && Math.abs(dy) > Math.abs(dx)) {
+                        return false;
+                    }
+                }
+                if (scrubbing) {
+                    selectIndexAtX(event.getX(), false);
+                }
+                return true;
+            }
+            case MotionEvent.ACTION_UP:
+                selectIndexAtX(event.getX(), !scrubbing);
+                scrubbing = false;
+                if (getParent() != null) {
+                    getParent().requestDisallowInterceptTouchEvent(false);
+                }
+                return true;
+            case MotionEvent.ACTION_CANCEL:
+                scrubbing = false;
+                if (getParent() != null) {
+                    getParent().requestDisallowInterceptTouchEvent(false);
+                }
+                return true;
+            default:
+                return super.onTouchEvent(event);
+        }
+    }
+
+    private void selectIndexAtX(float x, boolean toggleIfSame) {
+        int n = points.size();
+        float w = getWidth();
+        if (n < 2 || w <= 0) return;
+        float padX = 18f * density;
+        float usableW = Math.max(1f, w - padX * 2f);
+        float frac = Math.max(0f, Math.min(1f, (x - padX) / usableW));
+        int idx = Math.round(frac * (n - 1));
+        if (idx < 0) idx = 0;
+        if (idx >= n) idx = n - 1;
+        int next = (toggleIfSame && idx == selectedIndex) ? -1 : idx;
+        if (next != selectedIndex) {
+            selectedIndex = next;
+            updateAccessibilityLabel();
+            invalidate();
+            if (hourSelectedListener != null) {
+                hourSelectedListener.onHourSelected(selectedIndex);
+            }
+        }
     }
 
     private double valueForPoint(HourlyPoint hp) {
@@ -192,7 +333,7 @@ public final class HourlyChartView extends View {
         double span = Math.max(1.0, maxV - minV);
 
         float padX = 18f * density;
-        float topY = 14f * density;
+        float topY = 16f * density;
         float botY = h - 12f * density;
         float usableW = Math.max(1f, w - padX * 2f);
         float usableH = Math.max(1f, botY - topY);
@@ -246,10 +387,55 @@ public final class HourlyChartView extends View {
         canvas.drawPath(fillPath, fillPaint);
         canvas.drawPath(linePath, linePaint);
 
-        drawValueMarker(canvas, maxIdx, n, padX, usableW, botY, usableH, minV, span, true);
-        if (minIdx != maxIdx) {
-            drawValueMarker(canvas, minIdx, n, padX, usableW, botY, usableH, minV, span, false);
+        boolean hasSelected = selectedIndex >= 0 && selectedIndex < n
+                && !Double.isNaN(valueForPoint(points.get(selectedIndex)));
+
+        if (hasSelected) {
+            drawSelectedOverlay(canvas, selectedIndex, n, padX, usableW, topY, botY, usableH, minV, span, w);
+        } else {
+            drawValueMarker(canvas, maxIdx, n, padX, usableW, botY, usableH, minV, span, true);
+            if (minIdx != maxIdx) {
+                drawValueMarker(canvas, minIdx, n, padX, usableW, botY, usableH, minV, span, false);
+            }
         }
+    }
+
+    private void drawSelectedOverlay(
+            Canvas canvas, int idx, int n, float padX, float usableW,
+            float topY, float botY, float usableH, double minV, double span, float viewW
+    ) {
+        HourlyPoint hp = points.get(idx);
+        double v = valueForPoint(hp);
+        if (Double.isNaN(v)) return;
+        float x = padX + (idx / (float) (n - 1)) * usableW;
+        float frac = (float) ((v - minV) / span);
+        float y = botY - frac * usableH;
+
+        canvas.drawLine(x, topY, x, botY + 4f * density, guidePaint);
+
+        int c = modeColor();
+        dotPaint.setColor((c & 0x00FFFFFF) | 0x44000000);
+        canvas.drawCircle(x, y, 7.5f * density, dotPaint);
+        dotPaint.setColor(c);
+        canvas.drawCircle(x, y, 4.2f * density, dotPaint);
+        dotPaint.setColor(0xFFFFFFFF);
+        canvas.drawCircle(x, y, 2.0f * density, dotPaint);
+
+        String timeLbl = idx == 0 ? "Now" : WeatherFormatter.formatClock(hp.timeIso, use12Hour);
+        String pillText = timeLbl + " · " + formatPointLabel(v);
+        float textW = pillTextPaint.measureText(pillText);
+        float pillW = textW + 14f * density;
+        float pillH = 18f * density;
+        float halfW = pillW * 0.5f;
+        float margin = 4f * density;
+        float cx = Math.max(margin + halfW, Math.min(viewW - margin - halfW, x));
+        float pyTop = 2f * density;
+        pillRect.set(cx - halfW, pyTop, cx + halfW, pyTop + pillH);
+        pillBgPaint.setColor(0xE00F172A);
+        canvas.drawRoundRect(pillRect, 9f * density, 9f * density, pillBgPaint);
+        Paint.FontMetrics fm = pillTextPaint.getFontMetrics();
+        float textY = pyTop + (pillH - (fm.descent - fm.ascent)) * 0.5f - fm.ascent;
+        canvas.drawText(pillText, cx, textY, pillTextPaint);
     }
 
     private void drawValueMarker(

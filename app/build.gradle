@@ -10,8 +10,8 @@ android {
         applicationId "com.skyindex.weather"
         minSdk 24
         targetSdk 35
-        versionCode 7
-        versionName "1.6"
+        versionCode 8
+        versionName "1.7"
     }
 
     buildTypes {
@@ -32,5 +32,6 @@ android {
 }
 
 dependencies {
-    // Zero external dependencies — pure Android SDK for fast builds and tiny APK size
+    // Zero runtime external dependencies — pure Android SDK for fast builds and tiny APK size
+    testImplementation 'junit:junit:4.13.2'
 }

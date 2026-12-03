@@ -29,6 +29,11 @@ public final class WindCompassView extends View {
         ringPaint.setColor(ringColor);
         arrowPaint.setStyle(Paint.Style.FILL);
         arrowPaint.setColor(0xFF38BDF8);
+        if (directionDeg >= 0) {
+            setContentDescription("Wind direction " + directionDeg + " degrees");
+        } else {
+            setContentDescription("Wind direction unavailable");
+        }
     }
 
     @Override

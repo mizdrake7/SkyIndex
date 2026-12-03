@@ -41,6 +41,7 @@ public final class SunArcView extends View {
         arcPaint.setStrokeWidth(3f * d);
         arcPaint.setStrokeCap(Paint.Cap.ROUND);
         arcPaint.setColor(isLight ? 0xFFF59E0B : 0xFFFFCA28);
+        setContentDescription("Daylight sun path arc, " + Math.round(this.progress * 100f) + " percent through daylight");
 
         horizonPaint.setStyle(Paint.Style.STROKE);
         horizonPaint.setStrokeWidth(1.2f * d);
