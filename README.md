@@ -1,33 +1,126 @@
-# Sky Index (v1.2) — Android Source Project
+# Sky Index — Android Weather App
 
-Fresh, zero-dependency Android Studio / Gradle source code for **Sky Index**, preserving the exact package identity (`com.skyindex.weather`), icon (`ic_weather.xml`), permissions, and Open-Meteo / CAMS / GeoNames + Photon APIs of `SkyIndex (1).apk`, with layout and animation upgrades inspired by HyperOS 3 Weather.
+**Sky Index** is a lightweight, zero-dependency, open-source Android weather application built purely on the Android SDK (`minSdk 24`, `targetSdk 35`). It pairs a HyperOS 3–inspired animated hero experience and a current-day-first information hierarchy with Open-Meteo multi-model forecasts, CAMS air quality & pollen telemetry, pure-math astronomy, and a theme-aware home screen widget.
 
-## What's New in v1.2
-1. **Current-Day First Layout**:
-   - **Animated Top Hero Card** (temperature, condition, feels like, H/L, local time)
-   - **Weather Details** immediately below the hero card (Humidity, Wind & Gusts, UV Index, Visibility, Surface Pressure, Cloud Cover, Rain Now, Sunrise/Sunset)
-   - **Air Quality** (US AQI, PM2.5, PM10)
-   - **Next 24 Hours** horizontal strip
-   - **7-Day Forecast** placed below, with HyperOS 3-style temperature range bars (`TempRangeBarView`)
-2. **Animated Hero Card (`AnimatedWeatherHeroView`)**:
-   - Hardware-accelerated, zero-allocation-per-frame `Choreographer` loop supporting **Rain** (and Thunderstorm lightning), **Snow**, **Fog**, **Haze**, **Bright Sunlight**, and **Heat Wave** (plus Cloudy & Clear Night).
-   - Tap the scene badge in the top-right corner of the hero card at any time to cycle through and preview all 6 animations on-device.
-   - Automatically pauses in `onPause()` / `onDetachedFromWindow()` to prevent battery drain or memory leaks.
-3. **Stability & UX Improvements**:
-   - Quick `°C / °F` unit toggle saved in preferences.
-   - Edge-to-edge system bar inset handling for Android 15 (API 35).
-   - Null-safe JSON parsing, 1 MB response cap, non-fatal AQI loading, and lifecycle guards (`isFinishing() || isDestroyed()`) before UI updates.
+---
 
-## Package & Signing Note
-- **Package Name (`applicationId`)**: `com.skyindex.weather`
+## Features
+
+### 1. Animated Hero Card & Quick Place Switching
+- **Hardware-Accelerated Sky Engine (`AnimatedWeatherHeroView` & `AnimatedWeatherEmblemView`)**: Zero-allocation-per-frame `Choreographer` loop supporting **Bright Sunlight**, **Heat Wave**, **Rain**, **Thunderstorm**, **Snow**, **Fog**, **Haze**, **Cloudy**, and **Clear Night**.
+- **Interactive Scene Preview**: Tap the scene badge in the top-right corner of the hero card to cycle through 6 built-in weather scene previews on-device, then tap again to return to live conditions.
+- **Swipeable Multi-City Navigation (`SwipeHeroFrame`)**: Swipe left or right on the hero card to switch across saved places (up to 8), or use the scrollable quick-switcher chips above the card (backed by an O(1) cached temperature summary lookup; long-press an inactive chip to remove it).
+- **Rich Hero Summary**: Displays current temperature, live animated weather emblem, condition label, feels-like temperature, daily High/Low, comparison with yesterday's high (`° warmer/cooler than yesterday`), and local date/time (`As of ... local` or `Saved · ...`).
+- **Battery-Safe Lifecycle**: Automatically pauses animations in `onPause()`, `onDetachedFromWindow()`, and dynamically when the hero card scrolls out of the viewport.
+
+### 2. Current-Day-First Layout & Weather Details
+- **Pull-to-Refresh & Offline Resilience (`PullToRefreshLayout`)**: Custom pull-to-refresh container with haptic feedback, horizontal gesture yielding, connectivity checks, 30-minute stale-data reminders, and per-place offline JSON caching.
+- **Weather Advisories & Smart Insights**: Surfaces active alerts (Thunderstorm, Heavy/Freezing Precipitation, High Wind, Heat, Freeze/Frost, High AQI ≥ 151, High UV ≥ 8.0) with a multi-advisory dialog, or a contextual daily insight summary.
+- **2-Hour Precipitation Nowcast (`MinutelyRainView`)**: Automatically appears when precipitation is expected, displaying an 8 × 15-minute `minutely_15` bar chart and start/stop timing summary.
+- **Weather Details Card**: Equal-height two-column tiles paired with custom zero-allocation vector instrument glyphs (`MetricGlyphView`, `WindCompassView`, `MoonPhaseView`, `LevelBarView`):
+  - **Humidity**: Relative humidity %, dew point, and Stull wet-bulb temperature.
+  - **Wind**: Speed, compass direction, Beaufort scale label, wind gusts, and live compass dial.
+  - **UV Index**: Current UV value and category, spectrum gauge bar, and today's maximum.
+  - **Visibility**: Distance with atmospheric clarity/haze label.
+  - **Surface Pressure**: Surface pressure, 3-hour barometric trend (`↑ Rising`, `→ Steady`, `↓ Falling`), and MSL pressure.
+  - **Cloud Cover**: Coverage %, daily bright sunshine duration, and freezing level height (when temperature ≤ 8 °C).
+  - **Rain Now**: Current precipitation rate plus today's total accumulation and precipitation hours.
+  - **Moon Phase & Daylight Path (`SunArcView`)**: Lunar phase name, illumination %, lunar age, and a sunrise-to-sunset parabolic arc showing daylight duration, daylight delta vs. yesterday, and remaining daylight/sunrise countdown.
+  - **Sun & Moon Astronomy Dialog (`AstronomyCalculator`)**: Tap the Moon Phase tile or Daylight Path card to view lunar age, countdowns to Full/New Moon, civil dawn & dusk, morning/evening golden hours, solar noon & max elevation angle, bright sunshine hours, and stargazing sky quality.
+
+### 3. Air Quality, Hourly Trends, Extended Forecast & Atmosphere
+- **Air Quality & Pollen (Open-Meteo CAMS)**:
+  - **US AQI** score, health category, 6-stop spectrum bar, and actionable health advice.
+  - Detailed pollutant breakdown: **PM₂.₅**, **PM₁₀**, **O₃**, **NO₂**, **SO₂**, **EU AQI**, **Carbon Monoxide (CO)**, **Dust**, and **Aerosol Optical Depth (AOD)**.
+  - Identifies the **primary pollutant**, displays today's **24-hour US AQI range**, lists active **pollen counts** (Grass, Birch, Alder, Ragweed, Mugwort, Olive), and falls back to same-place cached AQI data if the air-quality endpoint is temporarily unavailable.
+- **Next 24 Hours (`HourlyChartView`)**:
+  - Header badge showing the 24-hour temperature span.
+  - Interactive curve chart with 4 switchable modes: **Temp**, **Rain**, **Wind**, and **UV**.
+  - Scrollable hourly strip (`WeatherIconView`); tap any hour tile to expand inline feels-like, humidity, wind/gusts, cloud cover, rain probability/volume, UV, and freezing level details.
+- **7-Day / 14-Day Forecast (`TempRangeBarView`)**:
+  - Min/max temperature range bars, precipitation probability, and tap-to-expand daily details (full date, condition, rain probability & accumulation, snowfall, max wind, max UV, sunrise/sunset, daylight duration, sunshine hours, and precipitation hours).
+  - Toggle inline between **7-day** and **14-day** views (14 days supported on Best Match, ECMWF IFS, and NOAA GFS; 7 days on DWD ICON).
+- **Atmosphere & Solar Card**:
+  - **Solar Irradiance** (`W/m²` and intensity category)
+  - **Storm Energy (CAPE)** (`J/kg` and convective potential category)
+  - **Dryness (VPD)** (`kPa`, dryness category, and computed absolute humidity in `g/m³`)
+  - **Elevation** (`m` / `ft` and computed air density in `kg/m³`)
+
+### 4. Personalization, Models, Widget & Search
+- **3 Built-in Themes (`MonetTheme`)**:
+  - **Monet / Dark**: Android 12+ (`API 31+`) dynamic system palette with a dark fallback palette on older releases.
+  - **AMOLED Black**: Pure `#000000` background with Monet accents on Android 12+.
+  - **Light**: Clean light palette with Monet accents on Android 12+.
+- **Selectable Forecast Models**: **Best Match (Auto)**, **ECMWF IFS** (`ecmwf_ifs025`), **NOAA GFS** (`gfs_seamless`), and **DWD ICON** (`icon_seamless`), with automatic fallback to Best Match if a model rejects parameters or ranges.
+- **Granular Units & Presets**:
+  - Quick `°C / °F` top-bar toggle plus full unit customization for temperature (`°C`, `°F`), wind (`km/h`, `mph`, `m/s`), precipitation (`mm`, `in`), visibility (`km`, `mi`), pressure (`hPa`, `inHg`, `mmHg`), and time format (`24-hour` / `12-hour AM/PM`).
+  - One-tap **All Metric** and **All Imperial** presets.
+- **Home Screen Widget (`WeatherWidgetProvider`)**: Theme-aware widget (Dark, AMOLED, Light) displaying location, current temperature, condition, H/L, local date/time, and a tap-to-refresh button.
+- **Dual Geocoding & Share**: Search via Open-Meteo Geocoding (GeoNames) with Photon (OpenStreetMap) fallback for towns, villages, and neighborhoods, reverse-geocode GPS/network coordinates, enter `latitude, longitude` directly, manage saved places, clear caches, and share plain-text weather summaries (`ACTION_SEND`).
+- **Adaptive Launcher Icon**: Custom quantized adaptive foreground artwork (`ic_weather_fg_art.png`) with adaptive background and monochrome layers (`ic_weather_bg.xml`, `ic_weather_mono.xml`).
+
+---
+
+## Architecture & Project Structure
+
+Sky Index uses **zero third-party libraries**—every chart, weather animation, compass, moon phase, and layout component is written directly on top of the Android framework (`android.*` and `org.json.*`), enabling fast builds and a small release APK with R8 minification and resource shrinking enabled.
+
+```text
+app/src/main/
+├── AndroidManifest.xml                   # Permissions, MainActivity, WeatherWidgetProvider receiver
+├── java/com/skyindex/weather/
+│   ├── MainActivity.java                 # Shell UI, dialogs, theme/unit state, location & lifecycle
+│   ├── WeatherWidgetProvider.java        # Home screen AppWidgetProvider & background refresh
+│   ├── data/
+│   │   └── WeatherRepository.java        # Open-Meteo, CAMS, GeoNames/Photon HTTP client & prefs cache
+│   ├── model/
+│   │   ├── AstronomyCalculator.java      # Pure-math lunar cycle, solar elevation, twilight & stargazing
+│   │   └── WeatherModels.java            # Domain models, units, advisories, insights & physics helpers
+│   └── ui/
+│       ├── AnimatedWeatherHeroView.java  # Choreographer-driven sky & particle backgrounds
+│       ├── AnimatedWeatherEmblemView.java# Animated hero weather emblem
+│       ├── HourlyChartView.java          # 24-hour Temp / Rain / Wind / UV curve chart
+│       ├── LevelBarView.java             # Multi-stop spectrum bar (UV & US AQI)
+│       ├── MetricGlyphView.java          # Custom instrument glyphs for detail & atmosphere tiles
+│       ├── MinutelyRainView.java         # 2-hour (8 x 15 min) precipitation bar chart
+│       ├── MonetTheme.java               # Monet / Dark, AMOLED Black, and Light theme resolver
+│       ├── MoonPhaseView.java            # Vector crescent/gibbous moon phase renderer
+│       ├── PullToRefreshLayout.java      # Custom pull-to-refresh container
+│       ├── SunArcView.java               # Sunrise-to-sunset parabolic arc
+│       ├── TempRangeBarView.java         # Multi-day temperature span bar
+│       ├── WeatherIconView.java          # Compact vector weather icons for lists
+│       └── WindCompassView.java          # Compass dial with directional needle
+└── res/                                  # Adaptive/quantized launcher icons, widget layouts & XML configs
+```
+
+### Data Sources & Permissions
+- **Forecast**: `api.open-meteo.com/v1/forecast` (Best Match, `ecmwf_ifs025`, `gfs_seamless`, `icon_seamless`)
+- **Air Quality & Pollen**: `air-quality-api.open-meteo.com/v1/air-quality` (CAMS)
+- **Geocoding & Reverse Geocoding**: `geocoding-api.open-meteo.com/v1/search` with `photon.komoot.io` fallback
+- **Permissions**: `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_COARSE_LOCATION`, `ACCESS_FINE_LOCATION`
+- **Security**: `android:allowBackup="false"`, `android:usesCleartextTraffic="false"`, 1 MB HTTP response cap
+
+---
+
+## Package, Signing & Build Instructions
+
+### Package Details
+- **Application ID**: `com.skyindex.weather`
 - **Main Activity**: `com.skyindex.weather.MainActivity`
-- **Version**: `versionCode 3`, `versionName "1.2"` (upgrades over `versionCode 2` / `1.1`)
-- **Signing Key**: Your uploaded `SkyIndex (1).apk` was signed with a debug certificate (`CN=Android Debug, O=Android, C=US`, SHA-256: `4A:41:87:12:A7:E9:43:B5:8B:30:1F:BB:F9:6B:04:38:51:6D:08:F6:33:78:BE:5B:94:EC:09:76:D0:62:98:FD`). Because an APK never contains its private key, build with that same keystore to update in-place, or uninstall the previous APK once before installing a build signed with a new keystore.
+- **Compatibility**: `minSdk 24` · `compileSdk 35` / `targetSdk 35` · Java 11 · AGP `8.7.3`
 
-## Build Instructions
-1. Open this folder in **Android Studio** (or run `./gradlew assembleDebug` / `gradle assembleRelease` with Android SDK 35 installed).
-2. Output APK will be at `app/build/outputs/apk/debug/app-debug.apk` (or `release/app-release.apk`).
+> **Signing Key Note**: Earlier `SkyIndex (1).apk` builds were signed with a debug certificate (`CN=Android Debug, O=Android, C=US`, SHA-256: `4A:41:87:12:A7:E9:43:B5:8B:30:1F:BB:F9:6B:04:38:51:6D:08:F6:33:78:BE:5B:94:EC:09:76:D0:62:98:FD`). Because an APK never contains its private key, sign with that same keystore to upgrade in-place, or uninstall a differently signed build once before installing a new release signature.
 
-## GitHub Actions Workflows Included
-1. **`.github/workflows/build-apk.yml` (Recommended — fastest)**: Runs on `ubuntu-latest` on every push or manual dispatch, compiles both Debug and signed Release APKs with JDK 17 + Gradle 8.10.2 + Android SDK 35, and uploads them as downloadable artifacts (`SkyIndex-v1.2-APKs`). Optional repo secrets (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`) let you sign with your own keystore.
-2. **`.github/workflows/ci-ssh.yml` (`CI ssh (Ubuntu 26.04)`)**: Your custom Ubuntu 26.04 workflow with fixed YAML indentation, Android SDK 35 + Gradle APK build + artifact upload, and an optional `enable_ssh` toggle for the `action-upterm` SSH debug session.
+### Local Build
+1. Open the repository in **Android Studio** (or ensure Android SDK 35 and JDK 17/11+ are configured).
+2. Build from the command line using Gradle (`8.10.2` recommended):
+   ```bash
+   gradle assembleDebug assembleRelease --no-daemon
+   ```
+3. Outputs are generated at:
+   - Debug APK: `app/build/outputs/apk/debug/app-debug.apk`
+   - Release APK (unsigned): `app/build/outputs/apk/release/app-release-unsigned.apk`
+
+### GitHub Actions CI Workflows
+1. **`.github/workflows/build-apk.yml`** (`Build SkyIndex APK`): Runs on `ubuntu-latest` on pushes to `main`/`master` or manual `workflow_dispatch`. Sets up JDK 17, Gradle 8.10.2, and Android SDK 35, builds Debug and aligned/signed Release APKs, and uploads them as workflow artifacts. Supports repository secrets `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD` (falling back to a generated temporary PKCS12 keystore when secrets are unset).
+2. **`.github/workflows/ci-ssh.yml`** (`CI ssh (Ubuntu 26.04)`): Manual `workflow_dispatch` workflow targeting `ubuntu-26.04` with Android SDK 35 setup, APK compilation/signing, artifact upload, and an optional `enable_ssh` input to open an interactive `upterm` debug session.
