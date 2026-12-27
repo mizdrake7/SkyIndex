@@ -1832,6 +1832,16 @@ public class MainActivity extends Activity implements WeatherDialogs.Host, Locat
         }
     }
 
+    @Override
+    public boolean isNetworkAvailable() {
+        return hasInternetConnection();
+    }
+
+    @Override
+    public ExecutorService getBackgroundExecutor() {
+        return executor;
+    }
+
     private void updateHeroViewportAnimation() {
         boolean visible = true;
         if (scrollView != null && heroContainerRef != null && heroContainerRef.getBottom() > 0) {

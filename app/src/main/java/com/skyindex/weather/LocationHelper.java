@@ -4,6 +4,8 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.location.Address;
+import android.location.Geocoder;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
@@ -13,9 +15,19 @@ import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.Looper;
 
+import com.skyindex.weather.model.LocationNormalizer;
+import com.skyindex.weather.model.WeatherModels.PlaceLocation;
+
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
 /**
  * Handles runtime location permission checks, freshness validation for last-known fixes,
- * active LocationManager queries (API 24-35), and timeout/lifecycle cancellation.
+ * active LocationManager queries (API 24-35), reverse geocoding via Android Geocoder,
+ * and timeout/lifecycle cancellation.
  */
 public final class LocationHelper {
 
@@ -228,5 +240,83 @@ public final class LocationHelper {
             }
             legacyLocationListener = null;
         }
+    }
+
+    /**
+     * Converts GPS coordinates to a normalized PlaceLocation using Android's Geocoder
+     * when available on the device, returning null if unavailable or empty so callers
+     * can fall back to network reverse geocoding.
+     */
+    @SuppressWarnings("deprecation")
+    public static PlaceLocation reverseGeocodeWithGeocoder(Context context, double lat, double lon) {
+        if (context == null || Double.isNaN(lat) || Double.isNaN(lon)) return null;
+        try {
+            if (!Geocoder.isPresent()) return null;
+            Geocoder geocoder = new Geocoder(context.getApplicationContext(), Locale.ENGLISH);
+            Address best = null;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                CountDownLatch latch = new CountDownLatch(1);
+                AtomicReference<Address> ref = new AtomicReference<>();
+                geocoder.getFromLocation(lat, lon, 1, new Geocoder.GeocodeListener() {
+                    @Override
+                    public void onGeocode(List<Address> addresses) {
+                        if (addresses != null && !addresses.isEmpty()) {
+                            ref.set(addresses.get(0));
+                        }
+                        latch.countDown();
+                    }
+
+                    @Override
+                    public void onError(String errorMessage) {
+                        latch.countDown();
+                    }
+                });
+                latch.await(2500L, TimeUnit.MILLISECONDS);
+                best = ref.get();
+            } else {
+                List<Address> addresses = geocoder.getFromLocation(lat, lon, 1);
+                if (addresses != null && !addresses.isEmpty()) {
+                    best = addresses.get(0);
+                }
+            }
+            if (best == null) return null;
+
+            String name = firstNonEmptyNonNumeric(
+                    best.getLocality(),
+                    best.getSubLocality(),
+                    best.getSubAdminArea(),
+                    best.getFeatureName(),
+                    best.getAdminArea()
+            );
+            if (name.isEmpty()) return null;
+
+            return LocationNormalizer.normalize(
+                    name,
+                    best.getAdminArea(),
+                    best.getSubAdminArea(),
+                    best.getCountryName(),
+                    best.getCountryCode(),
+                    lat,
+                    lon,
+                    true
+            );
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            return null;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static String firstNonEmptyNonNumeric(String... values) {
+        if (values == null) return "";
+        for (String v : values) {
+            if (v == null) continue;
+            String trimmed = v.trim();
+            if (!trimmed.isEmpty() && !trimmed.matches("^\\d+[A-Za-z]?$")) {
+                return trimmed;
+            }
+        }
+        return "";
     }
 }

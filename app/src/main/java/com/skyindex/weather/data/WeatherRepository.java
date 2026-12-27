@@ -4,6 +4,12 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 
+import com.skyindex.weather.LocationHelper;
+import com.skyindex.weather.model.LocationNormalizer;
+import com.skyindex.weather.model.PlaceSearchHelper;
+import com.skyindex.weather.model.PlaceSearchHelper.ParsedQuery;
+import com.skyindex.weather.model.PlaceSearchHelper.QueryLruCache;
+import com.skyindex.weather.model.PlaceSearchHelper.SearchCandidate;
 import com.skyindex.weather.model.WeatherModels;
 import com.skyindex.weather.model.WeatherModels.AirQuality;
 import com.skyindex.weather.model.WeatherModels.CurrentWeather;
@@ -32,10 +38,12 @@ import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -128,6 +136,58 @@ public final class WeatherRepository {
     private final String appVersionName;
     private final String userAgent;
     private final Map<String, PlaceSummary> summaryCache = new HashMap<>();
+    private final QueryLruCache searchCache = new QueryLruCache(PlaceSearchHelper.DEFAULT_CACHE_CAPACITY);
+
+    /**
+     * Cooperative cancellation handle for live autocomplete search requests.
+     * Calling cancel() aborts any in-flight HttpURLConnection instances cleanly.
+     */
+    public static final class SearchCancellation {
+        private volatile boolean cancelled = false;
+        private final List<HttpURLConnection> activeConns = Collections.synchronizedList(new ArrayList<>());
+
+        public boolean isCancelled() {
+            return cancelled;
+        }
+
+        public void register(HttpURLConnection conn) {
+            if (conn == null) return;
+            if (cancelled) {
+                disconnectQuietly(conn);
+                return;
+            }
+            activeConns.add(conn);
+        }
+
+        public void unregister(HttpURLConnection conn) {
+            if (conn != null) {
+                activeConns.remove(conn);
+            }
+        }
+
+        public void cancel() {
+            cancelled = true;
+            final List<HttpURLConnection> snapshot;
+            synchronized (activeConns) {
+                snapshot = new ArrayList<>(activeConns);
+                activeConns.clear();
+            }
+            if (!snapshot.isEmpty()) {
+                NET_POOL.execute(() -> {
+                    for (HttpURLConnection conn : snapshot) {
+                        disconnectQuietly(conn);
+                    }
+                });
+            }
+        }
+
+        private static void disconnectQuietly(HttpURLConnection conn) {
+            try {
+                conn.disconnect();
+            } catch (Exception ignored) {
+            }
+        }
+    }
 
     public WeatherRepository(Context context) {
         this.appContext = context.getApplicationContext();
@@ -150,7 +210,7 @@ public final class WeatherRepository {
             }
         } catch (Exception ignored) {
         }
-        return "1.7";
+        return "1.8";
     }
 
     public boolean isUseFahrenheit() {
@@ -290,13 +350,18 @@ public final class WeatherRepository {
             double lat = Double.parseDouble(prefs.getString(KEY_PLACE_LAT, "NaN"));
             double lon = Double.parseDouble(prefs.getString(KEY_PLACE_LON, "NaN"));
             if (Double.isNaN(lat) || Double.isNaN(lon)) return null;
-            return new PlaceLocation(
+            PlaceLocation raw = new PlaceLocation(
                     prefs.getString(KEY_PLACE_NAME, "Pinned location"),
                     prefs.getString(KEY_PLACE_SUB, ""),
                     lat,
                     lon,
                     prefs.getBoolean(KEY_PLACE_IS_CURRENT, false)
             );
+            PlaceLocation normalized = LocationNormalizer.normalize(raw);
+            if (!raw.name.equals(normalized.name) || !raw.subtitle.equals(normalized.subtitle)) {
+                savePlace(normalized);
+            }
+            return normalized;
         } catch (Exception e) {
             return null;
         }
@@ -304,12 +369,13 @@ public final class WeatherRepository {
 
     public void savePlace(PlaceLocation loc) {
         if (loc == null) return;
+        PlaceLocation normalized = LocationNormalizer.normalize(loc);
         prefs.edit()
-                .putString(KEY_PLACE_NAME, loc.name)
-                .putString(KEY_PLACE_SUB, loc.subtitle)
-                .putString(KEY_PLACE_LAT, String.valueOf(loc.latitude))
-                .putString(KEY_PLACE_LON, String.valueOf(loc.longitude))
-                .putBoolean(KEY_PLACE_IS_CURRENT, loc.isCurrentLocation)
+                .putString(KEY_PLACE_NAME, normalized.name)
+                .putString(KEY_PLACE_SUB, normalized.subtitle)
+                .putString(KEY_PLACE_LAT, String.valueOf(normalized.latitude))
+                .putString(KEY_PLACE_LON, String.valueOf(normalized.longitude))
+                .putBoolean(KEY_PLACE_IS_CURRENT, normalized.isCurrentLocation)
                 .apply();
     }
 
@@ -624,15 +690,23 @@ public final class WeatherRepository {
 
     private PlaceLocation resolvePlaceNameIfNeeded(PlaceLocation loc, int connectTimeoutMs, int readTimeoutMs) {
         if (loc == null || !loc.isCurrentLocation || !"Current location".equals(loc.name)) {
-            return loc;
+            return LocationNormalizer.normalize(loc);
         }
+
+        // 1. Primary: Android system Geocoder (if available on device)
+        PlaceLocation androidGeo = LocationHelper.reverseGeocodeWithGeocoder(appContext, loc.latitude, loc.longitude);
+        if (androidGeo != null && !androidGeo.name.isEmpty() && !"Current location".equals(androidGeo.name)) {
+            return androidGeo;
+        }
+
+        // 2. Network fallback: Photon (OpenStreetMap)
         try {
             String url = String.format(
                     Locale.US,
-                    "https://photon.komoot.io/reverse?lon=%.5f&lat=%.5f",
+                    "https://photon.komoot.io/reverse?lon=%.5f&lat=%.5f&lang=en",
                     loc.longitude, loc.latitude
             );
-            String raw = httpGet(url, connectTimeoutMs, readTimeoutMs);
+            String raw = httpGet(url, connectTimeoutMs, readTimeoutMs, null);
             JSONObject obj = new JSONObject(raw);
             JSONArray features = obj.optJSONArray("features");
             if (features != null && features.length() > 0) {
@@ -648,12 +722,53 @@ public final class WeatherRepository {
                             : (!village.isEmpty() ? village
                             : (!locality.isEmpty() ? locality : name)));
                     if (!displayName.isEmpty()) {
-                        String sub = joinNonEmpty(", ",
+                        return LocationNormalizer.normalize(
+                                displayName,
                                 props.optString("state", ""),
-                                props.optString("country", "")
+                                props.optString("county", ""),
+                                props.optString("country", ""),
+                                props.optString("countrycode", ""),
+                                loc.latitude,
+                                loc.longitude,
+                                true
                         );
-                        return new PlaceLocation(displayName, sub, loc.latitude, loc.longitude, true);
                     }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+
+        // 3. Secondary network fallback: Nominatim
+        try {
+            String url = String.format(
+                    Locale.US,
+                    "https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=%.5f&lon=%.5f&accept-language=en",
+                    loc.latitude, loc.longitude
+            );
+            String raw = httpGet(url, connectTimeoutMs, readTimeoutMs, null);
+            JSONObject obj = new JSONObject(raw);
+            JSONObject addr = obj.optJSONObject("address");
+            if (addr != null) {
+                String displayName = firstNonEmpty(
+                        addr.optString("city", ""),
+                        addr.optString("town", ""),
+                        addr.optString("village", ""),
+                        addr.optString("suburb", ""),
+                        addr.optString("municipality", ""),
+                        addr.optString("county", ""),
+                        obj.optString("name", "")
+                );
+                if (!displayName.isEmpty()) {
+                    return LocationNormalizer.normalize(
+                            displayName,
+                            addr.optString("state", ""),
+                            addr.optString("state_district", ""),
+                            addr.optString("country", ""),
+                            addr.optString("country_code", ""),
+                            loc.latitude,
+                            loc.longitude,
+                            true
+                    );
                 }
             }
         } catch (Exception ignored) {
@@ -661,13 +776,144 @@ public final class WeatherRepository {
         return loc;
     }
 
-    public List<PlaceLocation> searchPlaces(String query) throws IOException {
-        List<PlaceLocation> results = new ArrayList<>();
-        String encoded = URLEncoder.encode(query.trim(), StandardCharsets.UTF_8.name());
+    public List<PlaceLocation> getCachedPlaceSearch(String query) {
+        return searchCache.get(query);
+    }
 
-        // Primary: Open-Meteo Geocoding
+    public List<PlaceLocation> searchPlaces(String query) throws IOException {
+        return searchPlaces(query, null);
+    }
+
+    public List<PlaceLocation> searchPlaces(String query, SearchCancellation cancel) throws IOException {
+        if (query == null || query.trim().length() < 2) {
+            return new ArrayList<>();
+        }
+        List<PlaceLocation> cached = searchCache.get(query);
+        if (cached != null) {
+            return cached;
+        }
+
+        final ParsedQuery parsed = PlaceSearchHelper.parseQuery(query);
+        if (parsed.isCoordinates) {
+            return new ArrayList<>();
+        }
+
+        final int searchConnectTimeoutMs = 5_000;
+        final int searchReadTimeoutMs = 6_000;
+        final List<SearchCandidate> merged = new ArrayList<>();
+        IOException lastError = null;
+        boolean anySuccess = false;
+
+        boolean runPhotonInParallel = parsed.cityQuery.length() <= 3 || !parsed.qualifiers.isEmpty();
+
+        Future<List<SearchCandidate>> omFuture = NET_POOL.submit(new Callable<List<SearchCandidate>>() {
+            @Override
+            public List<SearchCandidate> call() throws Exception {
+                return fetchOpenMeteoCandidates(parsed.cityQuery, searchConnectTimeoutMs, searchReadTimeoutMs, cancel);
+            }
+        });
+        Future<List<SearchCandidate>> photonFuture = runPhotonInParallel
+                ? NET_POOL.submit(new Callable<List<SearchCandidate>>() {
+            @Override
+            public List<SearchCandidate> call() throws Exception {
+                return fetchPhotonCandidates(parsed.rawQuery, searchConnectTimeoutMs, searchReadTimeoutMs, cancel);
+            }
+        })
+                : null;
+
         try {
-            String raw = httpGet("https://geocoding-api.open-meteo.com/v1/search?name=" + encoded + "&count=8&language=en&format=json");
+            List<SearchCandidate> omList = omFuture.get();
+            if (omList != null) {
+                merged.addAll(omList);
+                anySuccess = true;
+            }
+        } catch (ExecutionException ee) {
+            if (ee.getCause() instanceof IOException) {
+                lastError = (IOException) ee.getCause();
+            } else {
+                lastError = new IOException("Open-Meteo search failed", ee.getCause());
+            }
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Search interrupted", ie);
+        }
+
+        if (cancel != null && cancel.isCancelled()) {
+            return new ArrayList<>();
+        }
+
+        if (photonFuture != null) {
+            try {
+                List<SearchCandidate> phList = photonFuture.get();
+                if (phList != null) {
+                    merged.addAll(phList);
+                    anySuccess = true;
+                }
+            } catch (ExecutionException ee) {
+                if (lastError == null) {
+                    lastError = (ee.getCause() instanceof IOException)
+                            ? (IOException) ee.getCause()
+                            : new IOException("Photon search failed", ee.getCause());
+                }
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Search interrupted", ie);
+            }
+        } else if (merged.size() < 6 || !anySuccess) {
+            try {
+                List<SearchCandidate> phList = fetchPhotonCandidates(
+                        parsed.rawQuery, searchConnectTimeoutMs, searchReadTimeoutMs, cancel);
+                if (phList != null) {
+                    merged.addAll(phList);
+                    anySuccess = true;
+                }
+            } catch (IOException e) {
+                if (lastError == null) lastError = e;
+            }
+        }
+
+        if (cancel != null && cancel.isCancelled()) {
+            return new ArrayList<>();
+        }
+
+        // Secondary fallback: Nominatim if Open-Meteo + Photon yielded no candidates
+        if (merged.isEmpty()) {
+            try {
+                List<SearchCandidate> nomList = fetchNominatimCandidates(
+                        parsed.rawQuery, searchConnectTimeoutMs, searchReadTimeoutMs, cancel);
+                if (nomList != null) {
+                    merged.addAll(nomList);
+                    anySuccess = true;
+                }
+            } catch (IOException e) {
+                if (lastError == null) lastError = e;
+            }
+        }
+
+        if (cancel != null && cancel.isCancelled()) {
+            return new ArrayList<>();
+        }
+
+        if (!anySuccess && lastError != null) {
+            throw lastError;
+        }
+
+        List<PlaceLocation> ranked = PlaceSearchHelper.deduplicateAndRank(merged, parsed);
+        searchCache.put(query, ranked);
+        return ranked;
+    }
+
+    private List<SearchCandidate> fetchOpenMeteoCandidates(
+            String cityQuery, int connectTimeoutMs, int readTimeoutMs, SearchCancellation cancel
+    ) throws IOException {
+        List<SearchCandidate> list = new ArrayList<>();
+        if (cityQuery == null || cityQuery.trim().isEmpty()) return list;
+        String encoded = URLEncoder.encode(cityQuery.trim(), StandardCharsets.UTF_8.name());
+        String raw = httpGet(
+                "https://geocoding-api.open-meteo.com/v1/search?name=" + encoded + "&count=20&language=en&format=json",
+                connectTimeoutMs, readTimeoutMs, cancel
+        );
+        try {
             JSONObject obj = new JSONObject(raw);
             JSONArray arr = obj.optJSONArray("results");
             if (arr != null) {
@@ -676,56 +922,158 @@ public final class WeatherRepository {
                     if (item == null) continue;
                     String name = item.optString("name", "");
                     if (name.isEmpty()) continue;
-                    String admin1 = item.optString("admin1", "");
-                    String country = item.optString("country", "");
-                    String sub = joinNonEmpty(", ", admin1, country);
                     double lat = item.optDouble("latitude", Double.NaN);
                     double lon = item.optDouble("longitude", Double.NaN);
-                    if (!Double.isNaN(lat) && !Double.isNaN(lon)) {
-                        results.add(new PlaceLocation(name, sub, lat, lon, false));
-                    }
-                }
-            }
-        } catch (Exception ignored) {
-        }
+                    if (Double.isNaN(lat) || Double.isNaN(lon)) continue;
+                    String admin1 = item.optString("admin1", "");
+                    String admin2 = item.optString("admin2", "");
+                    String country = item.optString("country", "");
+                    String countryCode = item.optString("country_code", "");
+                    long pop = item.optLong("population", 0L);
+                    String featureCode = item.optString("feature_code", "");
+                    int prio = openMeteoFeaturePriority(featureCode);
 
-        // Secondary fallback: Photon (OpenStreetMap) for villages/neighborhoods
-        if (results.isEmpty()) {
-            String raw = httpGet("https://photon.komoot.io/api/?q=" + encoded + "&limit=8");
-            try {
-                JSONObject obj = new JSONObject(raw);
-                JSONArray features = obj.optJSONArray("features");
-                if (features != null) {
-                    for (int i = 0; i < features.length(); i++) {
-                        JSONObject feat = features.optJSONObject(i);
-                        if (feat == null) continue;
-                        JSONObject geom = feat.optJSONObject("geometry");
-                        JSONObject props = feat.optJSONObject("properties");
-                        if (geom == null || props == null) continue;
-                        JSONArray coords = geom.optJSONArray("coordinates");
-                        if (coords == null || coords.length() < 2) continue;
-                        double lon = coords.optDouble(0, Double.NaN);
-                        double lat = coords.optDouble(1, Double.NaN);
-                        String name = props.optString("name", props.optString("city", ""));
-                        if (name.isEmpty() || Double.isNaN(lat) || Double.isNaN(lon)) continue;
-                        String sub = joinNonEmpty(", ",
-                                props.optString("city", "").equals(name) ? "" : props.optString("city", ""),
-                                props.optString("state", ""),
-                                props.optString("country", "")
-                        );
-                        results.add(new PlaceLocation(name, sub, lat, lon, false));
-                    }
+                    LocationNormalizer.NormalizedFields nf = LocationNormalizer.normalizeFields(
+                            name, admin1, admin2, country, countryCode, lat, lon
+                    );
+                    PlaceLocation place = new PlaceLocation(nf.name, nf.subtitle, lat, lon, false);
+                    list.add(new SearchCandidate(place, pop, prio, nf.countryCode));
                 }
-            } catch (Exception e) {
-                throw new IOException("Place search parse failed", e);
             }
+        } catch (Exception e) {
+            throw new IOException("Open-Meteo search parse failed", e);
         }
-        return results;
+        return list;
+    }
+
+    private List<SearchCandidate> fetchPhotonCandidates(
+            String fullQuery, int connectTimeoutMs, int readTimeoutMs, SearchCancellation cancel
+    ) throws IOException {
+        List<SearchCandidate> list = new ArrayList<>();
+        if (fullQuery == null || fullQuery.trim().isEmpty()) return list;
+        String encoded = URLEncoder.encode(fullQuery.trim(), StandardCharsets.UTF_8.name());
+        String raw = httpGet(
+                "https://photon.komoot.io/api/?q=" + encoded + "&limit=15&lang=en",
+                connectTimeoutMs, readTimeoutMs, cancel
+        );
+        try {
+            JSONObject obj = new JSONObject(raw);
+            JSONArray features = obj.optJSONArray("features");
+            if (features != null) {
+                for (int i = 0; i < features.length(); i++) {
+                    JSONObject feat = features.optJSONObject(i);
+                    if (feat == null) continue;
+                    JSONObject geom = feat.optJSONObject("geometry");
+                    JSONObject props = feat.optJSONObject("properties");
+                    if (geom == null || props == null) continue;
+                    JSONArray coords = geom.optJSONArray("coordinates");
+                    if (coords == null || coords.length() < 2) continue;
+                    double lon = coords.optDouble(0, Double.NaN);
+                    double lat = coords.optDouble(1, Double.NaN);
+                    if (Double.isNaN(lat) || Double.isNaN(lon)) continue;
+                    String name = firstNonEmpty(
+                            props.optString("name", ""),
+                            props.optString("city", ""),
+                            props.optString("town", ""),
+                            props.optString("village", "")
+                    );
+                    if (name.isEmpty()) continue;
+
+                    String osmValue = props.optString("osm_value", "");
+                    String type = props.optString("type", "");
+                    String cityProp = props.optString("city", "");
+                    String admin2 = (!cityProp.isEmpty() && !cityProp.equalsIgnoreCase(name))
+                            ? cityProp : props.optString("county", "");
+                    String admin1 = props.optString("state", "");
+                    String country = props.optString("country", "");
+                    String countryCode = props.optString("countrycode", "");
+
+                    LocationNormalizer.NormalizedFields nf = LocationNormalizer.normalizeFields(
+                            name, admin1, admin2, country, countryCode, lat, lon
+                    );
+                    PlaceLocation place = new PlaceLocation(nf.name, nf.subtitle, lat, lon, false);
+                    int prio = photonFeaturePriority(type, osmValue);
+                    list.add(new SearchCandidate(place, 0L, prio, nf.countryCode));
+                }
+            }
+        } catch (Exception e) {
+            throw new IOException("Photon search parse failed", e);
+        }
+        return list;
+    }
+
+    private List<SearchCandidate> fetchNominatimCandidates(
+            String fullQuery, int connectTimeoutMs, int readTimeoutMs, SearchCancellation cancel
+    ) throws IOException {
+        List<SearchCandidate> list = new ArrayList<>();
+        if (fullQuery == null || fullQuery.trim().isEmpty()) return list;
+        String encoded = URLEncoder.encode(fullQuery.trim(), StandardCharsets.UTF_8.name());
+        String raw = httpGet(
+                "https://nominatim.openstreetmap.org/search?q=" + encoded + "&format=jsonv2&addressdetails=1&limit=10&accept-language=en",
+                connectTimeoutMs, readTimeoutMs, cancel
+        );
+        try {
+            JSONArray arr = new JSONArray(raw);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject item = arr.optJSONObject(i);
+                if (item == null) continue;
+                double lat = item.optDouble("lat", Double.NaN);
+                double lon = item.optDouble("lon", Double.NaN);
+                if (Double.isNaN(lat) || Double.isNaN(lon)) continue;
+                JSONObject addr = item.optJSONObject("address");
+                String name = item.optString("name", "");
+                if (addr != null && name.isEmpty()) {
+                    name = firstNonEmpty(
+                            addr.optString("city", ""),
+                            addr.optString("town", ""),
+                            addr.optString("village", ""),
+                            addr.optString("suburb", ""),
+                            addr.optString("county", "")
+                    );
+                }
+                if (name.isEmpty()) continue;
+                String admin1 = addr != null ? addr.optString("state", "") : "";
+                String admin2 = addr != null ? addr.optString("state_district", "") : "";
+                String country = addr != null ? addr.optString("country", "") : "";
+                String countryCode = addr != null ? addr.optString("country_code", "") : "";
+                LocationNormalizer.NormalizedFields nf = LocationNormalizer.normalizeFields(
+                        name, admin1, admin2, country, countryCode, lat, lon
+                );
+                PlaceLocation place = new PlaceLocation(nf.name, nf.subtitle, lat, lon, false);
+                list.add(new SearchCandidate(place, 0L, 1, nf.countryCode));
+            }
+        } catch (Exception e) {
+            throw new IOException("Nominatim search parse failed", e);
+        }
+        return list;
+    }
+
+    private static int openMeteoFeaturePriority(String featureCode) {
+        if ("PPLC".equals(featureCode)) return 5; // Capital
+        if ("PPLA".equals(featureCode)) return 4; // First-order admin capital
+        if ("PPLA2".equals(featureCode)) return 3;
+        if ("PPL".equals(featureCode)) return 2;
+        return 1;
+    }
+
+    private static int photonFeaturePriority(String type, String osmValue) {
+        if ("city".equalsIgnoreCase(type) || "city".equalsIgnoreCase(osmValue)) return 4;
+        if ("town".equalsIgnoreCase(type) || "town".equalsIgnoreCase(osmValue)) return 3;
+        if ("village".equalsIgnoreCase(type) || "suburb".equalsIgnoreCase(osmValue)) return 2;
+        return 1;
+    }
+
+    private static String firstNonEmpty(String... vals) {
+        if (vals == null) return "";
+        for (String v : vals) {
+            if (v != null && !v.trim().isEmpty()) return v.trim();
+        }
+        return "";
     }
 
     private WeatherBundle parseBundle(PlaceLocation loc, JSONObject root, JSONObject aqiRoot) {
         WeatherBundle bundle = new WeatherBundle();
-        bundle.location = loc;
+        bundle.location = LocationNormalizer.normalize(loc);
         CurrentWeather cw = bundle.current;
         cw.timezone = root.optString("timezone", "");
         cw.elevationM = root.optDouble("elevation", Double.NaN);
@@ -1002,10 +1350,17 @@ public final class WeatherRepository {
     }
 
     private String httpGet(String urlStr) throws IOException {
-        return httpGet(urlStr, DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_READ_TIMEOUT_MS);
+        return httpGet(urlStr, DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_READ_TIMEOUT_MS, null);
     }
 
     private String httpGet(String urlStr, int connectTimeoutMs, int readTimeoutMs) throws IOException {
+        return httpGet(urlStr, connectTimeoutMs, readTimeoutMs, null);
+    }
+
+    private String httpGet(String urlStr, int connectTimeoutMs, int readTimeoutMs, SearchCancellation cancel) throws IOException {
+        if (cancel != null && cancel.isCancelled()) {
+            throw new IOException("Request cancelled");
+        }
         HttpURLConnection conn = null;
         try {
             URL url = new URL(urlStr);
@@ -1015,6 +1370,12 @@ public final class WeatherRepository {
             conn.setReadTimeout(readTimeoutMs);
             conn.setRequestProperty("User-Agent", userAgent);
             conn.setRequestProperty("Accept", "application/json");
+            if (cancel != null) {
+                cancel.register(conn);
+                if (cancel.isCancelled()) {
+                    throw new IOException("Request cancelled");
+                }
+            }
 
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) {
@@ -1027,6 +1388,9 @@ public final class WeatherRepository {
                 int total = 0;
                 int n;
                 while ((n = is.read(buf)) != -1) {
+                    if (cancel != null && cancel.isCancelled()) {
+                        throw new IOException("Request cancelled");
+                    }
                     total += n;
                     if (total > MAX_RESPONSE_BYTES) {
                         throw new IOException("Weather response too large");
@@ -1036,6 +1400,9 @@ public final class WeatherRepository {
                 return out.toString(StandardCharsets.UTF_8.name());
             }
         } finally {
+            if (cancel != null && conn != null) {
+                cancel.unregister(conn);
+            }
             if (conn != null) conn.disconnect();
         }
     }
@@ -1211,26 +1578,36 @@ public final class WeatherRepository {
     public List<PlaceLocation> getRecentPlaces() {
         List<PlaceLocation> list = new ArrayList<>();
         String raw = prefs.getString("recent_places_json", "[]");
+        boolean migrated = false;
         try {
             JSONArray arr = new JSONArray(raw);
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject o = arr.optJSONObject(i);
                 if (o == null) continue;
-                list.add(new PlaceLocation(
+                PlaceLocation orig = new PlaceLocation(
                         o.optString("name", "Pinned location"),
                         o.optString("sub", ""),
                         o.optDouble("lat", 0.0),
                         o.optDouble("lon", 0.0),
                         o.optBoolean("cur", false)
-                ));
+                );
+                PlaceLocation norm = LocationNormalizer.normalize(orig);
+                if (!orig.name.equals(norm.name) || !orig.subtitle.equals(norm.subtitle)) {
+                    migrated = true;
+                }
+                list.add(norm);
             }
         } catch (Exception ignored) {
+        }
+        if (migrated && !list.isEmpty()) {
+            saveRecentPlacesList(list);
         }
         return list;
     }
 
     public void rememberPlace(PlaceLocation loc) {
         if (loc == null) return;
+        loc = LocationNormalizer.normalize(loc);
         List<PlaceLocation> existing = getRecentPlaces();
         List<PlaceLocation> updated = new ArrayList<>();
 
